@@ -9,6 +9,7 @@ import { addSkillDisable, removeSkillDisable, setCodexPluginEnabled } from '../e
 import { setClaudePluginEnabled } from '../edits/settingsJson.js';
 import { TrashStore } from '../fsops/trash.js';
 import { PathPolicy, validateSkillName } from '../security/paths.js';
+import { maskedFileView } from '../security/redact.js';
 import { PlanError } from './errors.js';
 import {
   agentOf,
@@ -189,6 +190,10 @@ export async function planEditFile(req: Req<'editFile'>, inv: Inventory, ctx: Ct
   const bytes = await st.bytes(path);
   if (!bytes) throw new PlanError('NOT_FOUND', `não é um arquivo comum: ${rel}`);
   assertBase(bytes, req.baseHash, rel);
+  // the panel shows this file masked: saving that text would replace the real secrets with the mask
+  if (maskedFileView(real, bytes.toString('utf8')).masked) {
+    throw new PlanError('READ_ONLY', 'Arquivo com segredos mascarados; edite fora do painel');
+  }
 
   const step: Step = { kind: 'writeFile', path, content: req.content };
   if (copy.external) step.allowExternal = true;

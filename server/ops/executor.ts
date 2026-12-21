@@ -23,6 +23,20 @@ export { ExecError, fingerprint } from '../fsops/steps.js';
 /** One app-wide lock: a second execute while one runs is refused at once. */
 let busy = false;
 
+/**
+ * Runs `fn` holding the app-wide lock; BUSY at once if it is taken. Used by execute and by anything that must not
+ * run during one (R19: emptying the trash while a failing execute may still restore from it).
+ */
+export async function withExecLock<T>(fn: () => Promise<T>): Promise<T> {
+  if (busy) throw new ExecError('BUSY', 'outra operação está em andamento');
+  busy = true;
+  try {
+    return await fn();
+  } finally {
+    busy = false;
+  }
+}
+
 async function staleKeys(expected: Record<string, string>): Promise<string[]> {
   const now = await fingerprint(Object.keys(expected));
   return Object.keys(expected).filter((k) => now[k] !== expected[k]);
@@ -86,10 +100,8 @@ export class Executor {
     return out;
   }
 
-  private async run(plan: Plan): Promise<string> {
-    if (busy) throw new ExecError('BUSY', 'outra operação está em andamento');
-    busy = true;
-    try {
+  private run(plan: Plan): Promise<string> {
+    return withExecLock(async () => {
       const stale = await staleKeys(plan.fingerprint);
       if (stale.length) throw new ExecError('STALE', 'o disco mudou desde a prévia; recarregue', { paths: stale });
 
@@ -129,9 +141,7 @@ export class Executor {
       }
       await this.journal.finish(journalId, 'done');
       return journalId;
-    } finally {
-      busy = false;
-    }
+    });
   }
 
   /** Plan that undoes a finished operation; refused when the disk no longer matches what it left. */

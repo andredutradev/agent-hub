@@ -88,3 +88,13 @@ function walk(v: unknown, sensitive: boolean): unknown {
 export function maskObject<T>(v: T): T {
   return walk(v, false) as T;
 }
+
+const MASKED_FILES = new Set(['settings.json', 'config.toml']);
+
+/** Config files (settings.json / config.toml, by name) are shown masked; `masked` says whether that changed the text. */
+export function maskedFileView(path: string, text: string): { content: string; masked: boolean } {
+  const name = path.split(/[\\/]/).pop()!.toLowerCase();
+  if (!MASKED_FILES.has(name)) return { content: text, masked: false };
+  const content = maskSecrets(text);
+  return { content, masked: content !== text };
+}

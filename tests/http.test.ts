@@ -7,6 +7,7 @@ import type { FastifyInstance, InjectOptions } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp, startServer } from '../server/app.js';
 import { buildInventory } from '../server/discovery/inventory.js';
+import { withExecLock } from '../server/ops/executor.js';
 import { makeFakeHome } from './helpers/fakeHome.js';
 
 const TOKEN = 'a'.repeat(43);
@@ -337,7 +338,7 @@ describe('routes', () => {
       { relPath: 'notes/a.txt', size: 4 },
     ]);
     const f = await req(app, { url: `/api/skills/${id}/file?rel=SKILL.md` });
-    expect(f.json()).toEqual({ content: md('neumorphism'), hash: sha256(md('neumorphism')) });
+    expect(f.json()).toEqual({ content: md('neumorphism'), masked: false, hash: sha256(md('neumorphism')) });
 
     // the hash is the baseHash editFile expects
     const plan = await post(app, '/api/plan', {
@@ -378,6 +379,34 @@ describe('routes', () => {
     const r = await req(app, { url: `/api/skills/${id}/file?rel=settings.json` });
     expect(r.statusCode).toBe(200);
     expect(r.body).not.toContain(SECRET);
+    expect(r.json().masked).toBe(true);
+    expect((await req(app, { url: `/api/skills/${id}/file?rel=SKILL.md` })).json().masked).toBe(false);
+  });
+
+  it('editing a masked file is refused: saving the masked text would overwrite the secrets', async () => {
+    const { app, ctx, p } = await setup();
+    const real = JSON.stringify({ apiKey: SECRET });
+    await writeFile(p('.agents/skills/neumorphism/settings.json'), real);
+    const id = await copyId(ctx, 'neumorphism', 'shared');
+    const f = (await req(app, { url: `/api/skills/${id}/file?rel=settings.json` })).json();
+    const r = await post(app, '/api/plan', {
+      requests: [{ op: 'editFile', copyId: id, relPath: 'settings.json', content: f.content, baseHash: f.hash }],
+    });
+    expect(r.statusCode).toBe(422);
+    expect(r.json()).toMatchObject({ error: 'READ_ONLY', message: 'Arquivo com segredos mascarados; edite fora do painel' });
+    expect(await readFile(p('.agents/skills/neumorphism/settings.json'), 'utf8')).toBe(real);
+  });
+
+  it('a settings.json without secrets inside a skill stays editable', async () => {
+    const { app, ctx, p } = await setup();
+    await writeFile(p('.agents/skills/neumorphism/settings.json'), '{"a":1}');
+    const id = await copyId(ctx, 'neumorphism', 'shared');
+    const f = (await req(app, { url: `/api/skills/${id}/file?rel=settings.json` })).json();
+    expect(f.masked).toBe(false);
+    const r = await post(app, '/api/plan', {
+      requests: [{ op: 'editFile', copyId: id, relPath: 'settings.json', content: '{"a":2}', baseHash: f.hash }],
+    });
+    expect(r.statusCode).toBe(200);
   });
 
   it('diff returns both sides', async () => {
@@ -429,6 +458,14 @@ describe('routes', () => {
     expect((await req(app, { url: '/api/trash' })).json()).toEqual([]);
     const bad = await post(app, '/api/trash/empty', { confirm: 'sim' });
     expect(bad.statusCode).toBe(400);
+    // R19: never while an execute runs (its rollback may need what is in the trash)
+    let release!: () => void;
+    const held = withExecLock(() => new Promise<void>((r) => (release = r)));
+    const busy = await post(app, '/api/trash/empty', { confirm: 'esvaziar' });
+    release();
+    await held;
+    expect(busy.statusCode).toBe(423);
+    expect(busy.json().error).toBe('BUSY');
     const ok = await post(app, '/api/trash/empty', { confirm: 'esvaziar' });
     expect(ok.statusCode).toBe(200);
     expect(ok.json()).toEqual({ removed: 0 });

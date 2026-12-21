@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { open, readdir, realpath, lstat, stat } from 'node:fs/promises';
-import { basename, join, relative, sep } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import type { FastifyError, FastifyInstance, FastifyReply } from 'fastify';
 import type { Ctx } from '../ctx.js';
 import { MAX_FILES } from '../discovery/hash.js';
@@ -12,14 +12,14 @@ import { SettingsInvalid } from '../edits/settingsJson.js';
 import type { JournalStore } from '../fsops/journal.js';
 import { CrossVolumeError, type TrashStore } from '../fsops/trash.js';
 import { PlanError } from '../ops/errors.js';
-import { ExecError, type Executor } from '../ops/executor.js';
+import { ExecError, withExecLock, type Executor } from '../ops/executor.js';
 import { resolveSkillFile } from '../ops/planFiles.js';
 import { findCopy } from '../ops/planLinks.js';
 import { planOps } from '../ops/planner.js';
 import type { OpRequest, Plan } from '../ops/types.js';
 import { securityHeaders } from '../security/guard.js';
 import { InvalidName, PolicyError } from '../security/paths.js';
-import { maskObject, maskSecrets } from '../security/redact.js';
+import { maskedFileView, maskObject, maskSecrets } from '../security/redact.js';
 
 export const MAX_READ = 1024 * 1024;
 export const HEARTBEAT_MS = 25_000;
@@ -138,8 +138,6 @@ export class PlanStore {
 
 // ---------- reading files ----------
 
-const CONFIG_NAMES = new Set(['settings.json', 'config.toml']);
-const isConfigFile = (p: string) => CONFIG_NAMES.has(basename(p).toLowerCase());
 
 /** Reads at most MAX_READ bytes of a regular file; larger is refused. */
 async function readCapped(path: string): Promise<Buffer> {
@@ -171,8 +169,8 @@ function copyOr404(ctxInv: Parameters<typeof findCopy>[0], copyId: string): Skil
   }
 }
 
-/** A file of a skill copy: same path rules as editFile; settings.json / config.toml are shown masked. */
-async function readSkillFile(copy: SkillCopy, rel: string): Promise<{ content: string; hash: string }> {
+/** A file of a skill copy: same path rules as editFile; settings.json / config.toml are shown masked (`masked`). */
+async function readSkillFile(copy: SkillCopy, rel: string): Promise<{ content: string; masked: boolean; hash: string }> {
   let real: string;
   try {
     real = (await resolveSkillFile(copy, rel)).real;
@@ -181,8 +179,7 @@ async function readSkillFile(copy: SkillCopy, rel: string): Promise<{ content: s
     throw e;
   }
   const bytes = await readCapped(real);
-  const text = bytes.toString('utf8');
-  return { content: isConfigFile(real) ? maskSecrets(text) : text, hash: sha256(bytes) };
+  return { ...maskedFileView(real, bytes.toString('utf8')), hash: sha256(bytes) };
 }
 
 /** Regular files of a copy (links inside it count only when they stay inside it; linked folders are not entered). */
@@ -221,7 +218,7 @@ async function listSkillFiles(copy: SkillCopy): Promise<{ relPath: string; size:
 function forDisplay(plan: Plan): Plan {
   return {
     ...plan,
-    steps: plan.steps.map((s) => (s.kind === 'writeFile' && isConfigFile(s.path) ? { ...s, content: maskSecrets(s.content) } : s)),
+    steps: plan.steps.map((s) => (s.kind === 'writeFile' ? { ...s, content: maskedFileView(s.path, s.content).content } : s)),
   };
 }
 
@@ -327,7 +324,8 @@ export function registerApi(app: FastifyInstance, d: ApiDeps): void {
     { schema: { body: obj({ confirm: str(64) }) } },
     async (req) => {
       if (req.body.confirm !== 'esvaziar') throw new HttpError(400, 'INVALID_INPUT', "para esvaziar a Lixeira, digite 'esvaziar'");
-      return { removed: await d.trash.empty(req.body.confirm) };
+      // R19: an execute that fails may still restore from the trash: never empty it meanwhile
+      return { removed: await withExecLock(() => d.trash.empty(req.body.confirm)) };
     },
   );
 
