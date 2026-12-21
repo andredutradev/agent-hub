@@ -5,6 +5,7 @@ import {
   cellAction,
   filterSkills,
   groupByOrigin,
+  hasSharedCopy,
   removeTargets,
   skillOrigin,
   type MatrixFilter,
@@ -79,24 +80,36 @@ const builtin = skill(
 );
 const all = [uiReview, seo, graphify, brainstorm, desk, broken, builtin];
 
-describe('cellAction (toggle mapping)', () => {
-  it('off and disabled activate; linked and shared deactivate', () => {
-    expect(cellAction(cell(['off']), claude)).toBe('activate');
-    expect(cellAction(cell(['disabled']), codex)).toBe('activate');
-    expect(cellAction(cell(['linked']), claude)).toBe('deactivate');
-    expect(cellAction(cell(['shared']), codex)).toBe('deactivate');
+describe('cellAction (toggle mapping, R22)', () => {
+  it('off activates only when the skill has a shared copy; disabled always; linked and shared deactivate', () => {
+    expect(cellAction(cell(['off']), claude, true)).toBe('activate');
+    expect(cellAction(cell(['off']), claude, false)).toBeNull();
+    expect(cellAction(cell(['disabled']), codex, true)).toBe('activate');
+    expect(cellAction(cell(['disabled']), codex, false)).toBe('activate');
+    expect(cellAction(cell(['linked']), claude, true)).toBe('deactivate');
+    expect(cellAction(cell(['shared']), codex, true)).toBe('deactivate');
   });
   it('own, variant, plugin, external, broken and duplicate never toggle in the matrix', () => {
     for (const s of ['own', 'variant', 'plugin', 'external', 'broken', 'duplicate'] as CellState[]) {
-      expect(cellAction(cell([s]), claude)).toBeNull();
+      expect(cellAction(cell([s]), claude, true)).toBeNull();
     }
-    expect(cellAction(cell(['shared', 'own', 'duplicate']), codex)).toBeNull();
-    expect(cellAction(cell(['linked', 'broken']), claude)).toBeNull();
+    expect(cellAction(cell(['shared', 'own', 'duplicate']), codex, true)).toBeNull();
+    expect(cellAction(cell(['linked', 'broken']), claude, true)).toBeNull();
   });
   it('needs a writable agent and a writable cell', () => {
-    expect(cellAction(cell(['off'], false), claude)).toBeNull();
-    expect(cellAction(cell(['off']), copilot)).toBeNull();
-    expect(cellAction(undefined, claude)).toBeNull();
+    expect(cellAction(cell(['off'], false), claude, true)).toBeNull();
+    expect(cellAction(cell(['off']), copilot, true)).toBeNull();
+    expect(cellAction(undefined, claude, true)).toBeNull();
+  });
+});
+
+describe('hasSharedCopy', () => {
+  it('a non-plugin copy in ~/.agents/skills (an external link there counts)', () => {
+    expect(hasSharedCopy(uiReview)).toBe(true);
+    expect(hasSharedCopy(desk)).toBe(true);
+    expect(hasSharedCopy(graphify)).toBe(false);
+    expect(hasSharedCopy(builtin)).toBe(false);
+    expect(hasSharedCopy(brainstorm)).toBe(false);
   });
 });
 
@@ -171,9 +184,9 @@ describe('removeTargets', () => {
 
 describe('batchRequests', () => {
   it('activate takes only rows whose cell would activate in that agent', () => {
-    const r = batchRequests('activate', [uiReview, seo, graphify], 'claude', agents);
+    const r = batchRequests('activate', [uiReview, seo, graphify, builtin], 'claude', agents);
     expect(r.requests).toEqual([{ op: 'activate', skill: 'seo-review', agent: 'claude' }]);
-    expect(r.skipped).toEqual(['ui-review', 'graphify']);
+    expect(r.skipped).toEqual(['ui-review', 'graphify', 'ag-docs']);
   });
   it('deactivate', () => {
     const r = batchRequests('deactivate', [uiReview, seo], 'codex', agents);

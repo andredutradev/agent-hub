@@ -28,6 +28,7 @@ import {
   cellAction,
   filterSkills,
   groupByOrigin,
+  hasSharedCopy,
   skillOrigin,
   type BatchKind,
   type MatrixFilter,
@@ -157,7 +158,7 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
 
       <Toolbar inv={inv} filter={filter} setFilter={setFilter} counts={counts} searchRef={searchRef} filtered={filtered} />
 
-      <div className="panel mt-3 overflow-x-auto">
+      <div className="matrix-panel panel mt-3 overflow-x-auto lg:overflow-x-visible">
         <table
           className="matrix table-fixed border-separate border-spacing-0 text-sm"
           // the skill column keeps at least 13rem; narrow screens scroll sideways
@@ -452,7 +453,7 @@ const Row = memo(function Row({
 
 function MatrixCell({ skill, agent, onCell }: { skill: Skill; agent: AgentInfo; onCell: (req: OpRequest) => void }) {
   const cell = skill.cells[agent.id];
-  const action = cellAction(cell, agent);
+  const action = cellAction(cell, agent, hasSharedCopy(skill));
   const states = cell?.states ?? ['off'];
   const color = agentIdentity(agent.id, agent.color).color;
   return (

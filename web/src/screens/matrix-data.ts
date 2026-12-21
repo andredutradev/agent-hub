@@ -19,16 +19,21 @@ export type CellAction = 'activate' | 'deactivate';
 /** States the matrix never toggles: their actions live in the skill's detail panel. */
 const FIXED: CellState[] = ['own', 'variant', 'plugin', 'external', 'broken', 'duplicate'];
 
+/** The skill has a folder (or link) in ~/.agents/skills that an agent can be linked to. */
+export const hasSharedCopy = (skill: Skill) => skill.copies.some((c) => c.root.owner === 'shared' && c.root.plugin === undefined);
+
 /**
- * What the cell's switch does. off/disabled → activate; linked/shared → deactivate; anything else (own, variant,
+ * What the cell's switch does (R22). linked/shared → deactivate; disabled → activate; off → activate only when the
+ * skill has a shared copy (otherwise the server could only refuse: badge only). Anything else (own, variant,
  * plugin, external, broken, duplicate) has no switch. Only when the agent and the cell are writable.
  */
-export function cellAction(cell: Cell | undefined, agent: AgentInfo): CellAction | null {
+export function cellAction(cell: Cell | undefined, agent: AgentInfo, hasShared: boolean): CellAction | null {
   if (!cell || !agent.writable || !cell.writable) return null;
   const s = cell.states;
   if (s.some((x) => FIXED.includes(x))) return null;
   if (s.includes('linked') || s.includes('shared')) return 'deactivate';
-  if (s.includes('off') || s.includes('disabled')) return 'activate';
+  if (s.includes('disabled')) return 'activate';
+  if (s.includes('off') && hasShared) return 'activate';
   return null;
 }
 
@@ -131,7 +136,7 @@ export function batchRequests(
       const ids = removeTargets(s, agents);
       if (ids.length === 0) skipped.push(s.name);
       for (const copyId of ids) requests.push({ op: 'remove', copyId });
-    } else if (agent && cellAction(s.cells[agent.id], agent) === kind) {
+    } else if (agent && cellAction(s.cells[agent.id], agent, hasSharedCopy(s)) === kind) {
       requests.push({ op: kind, skill: s.name, agent: agent.id });
     } else {
       skipped.push(s.name);
