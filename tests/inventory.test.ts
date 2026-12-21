@@ -108,4 +108,19 @@ describe('buildInventory', () => {
     expect(names).toEqual([...names].sort());
     expect(() => new Date(inv.generatedAt).toISOString()).not.toThrow();
   });
+  it('codex plugin skill disabled via skills.config gives disabled', async () => {
+    const fh = await makeFakeHome({
+      '~/.codex/plugins/cache/openai-bundled/browser/26.1/skills/b/SKILL.md': md('b'),
+    });
+    try {
+      const skillMd = join(await realpath(fh.home), '.codex/plugins/cache/openai-bundled/browser/26.1/skills/b/SKILL.md');
+      await writeFile(
+        join(fh.home, '.codex/config.toml'),
+        `[plugins."browser@openai-bundled"]\nenabled = true\n[[skills.config]]\npath = "${skillMd}"\nenabled = false\n`,
+      );
+      expect(states(await buildInventory(fh.ctx), 'browser:b', 'codex')).toEqual(['disabled']);
+    } finally {
+      await fh.cleanup();
+    }
+  });
 });

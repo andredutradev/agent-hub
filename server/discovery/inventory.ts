@@ -114,7 +114,7 @@ export async function buildInventory(ctx: Ctx): Promise<Inventory> {
         const own = c.root.owner === agent.id;
         const sharedDirect = c.root.owner === 'shared' && agent.readsShared === 'direct';
         if (!own && !sharedDirect) continue;
-        if (codex && c.realPath !== null && !c.root.plugin && disabled.has(norm(`${c.realPath}/SKILL.md`))) {
+        if (codex && c.realPath !== null && disabled.has(norm(`${c.realPath}/SKILL.md`))) {
           disabledCopies.push(c);
         } else visible.push(c);
       }
