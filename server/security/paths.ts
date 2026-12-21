@@ -143,8 +143,9 @@ export class PathPolicy {
         r(a.plugins.cache);
       }
       if (a.detect) r(a.detect);
-      if (a.instructions) {
-        // link-path root: the link itself (never followed), identified by real parent + basename
+      if (a.instructions && a.writable) {
+        // link-path root: the link itself (never followed), identified by real parent + basename. Only for agents
+        // the panel may change: a read-only agent's instructions file is never touched (F4)
         const raw = normalize(a.instructions);
         let parent = dirname(raw);
         try {

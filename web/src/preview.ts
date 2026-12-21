@@ -106,7 +106,7 @@ export function verifyLines(verify: Record<string, VerifyResult> | undefined, ex
 }
 
 /** Answer of POST /api/execute. */
-export type ExecResult = { journalId: string; status: 'done'; verify?: Record<string, VerifyResult> };
+export type ExecResult = { journalId: string; status: 'done'; verify?: Record<string, VerifyResult>; warning?: string };
 
 export type ErrorCopy = { title: string; retry: 'Recarregar prévia' | 'Atualizar' | null };
 const UNDO_DIVERGED = 'Não dá para desfazer: os arquivos mudaram depois da operação';

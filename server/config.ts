@@ -1,7 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-export type SkillRootConfig = { path: string; mode: 'write' | 'read'; exclude?: string[] };
+/**
+ * `bucketed`: the root holds bucket folders, each marked by a sibling `.bucket-<folder>` file, with the skills one
+ * level down (Claude's ~/.claude/skills/synced/<uuid>_<uuid>/<skill>). Only for read roots.
+ */
+export type SkillRootConfig = { path: string; mode: 'write' | 'read'; exclude?: string[]; bucketed?: boolean };
 export type PluginsConfig =
   | { kind: 'claude'; settings: string; installed: string; cache: string }
   | { kind: 'codex'; config: string; cache: string };
@@ -58,6 +62,7 @@ export function loadAgentsConfig(home: string, file: string): AgentsConfig {
     const skillRoots = a.skillRoots.map((r) => {
       const path = x(r.path);
       if (r.mode === 'write') requireInside(path, home, `write root of ${a.id}`);
+      if (r.bucketed && r.mode !== 'read') throw new Error(`bucketed root must be read-only: ${a.id}`);
       return { ...r, path };
     });
     const out: AgentConfig = { ...a, skillRoots };

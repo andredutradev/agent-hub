@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
-import { access, constants } from 'node:fs/promises';
+import { access, constants, mkdtemp, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 export type VerifyResult = 'ok' | 'mismatch' | 'unavailable';
 export type Runner = (bin: string, args: string[]) => Promise<string>;
@@ -9,13 +11,32 @@ export const CODEX_BINS: readonly string[] = ['/opt/homebrew/bin/codex', '/usr/l
 /** The only arguments ever passed: no user input goes into the command line. */
 const ARGS: readonly string[] = ['debug', 'prompt-input'];
 
-/** The app's only external command (besides `open` at startup, R7): no shell, bounded time and output. */
-export const defaultRunner: Runner = (bin, args) =>
+export type ExecOptions = { timeout: number; maxBuffer: number; cwd: string };
+export type Exec = (bin: string, args: string[], opts: ExecOptions) => Promise<string>;
+
+const execFileP: Exec = (bin, args, opts) =>
   new Promise((resolve, reject) => {
-    execFile(bin, args, { timeout: 60000, maxBuffer: 64 * 1024 * 1024 }, (err, stdout) =>
-      err ? reject(err) : resolve(stdout),
-    );
+    execFile(bin, args, opts, (err, stdout) => (err ? reject(err) : resolve(stdout)));
   });
+
+/**
+ * Each run gets a fresh empty folder as its working directory (created before, removed after): codex also reads
+ * project files from the cwd, and the panel's own folder must not leak into prompt-input. The folder is removed
+ * with rmdir (only if still empty): nothing is ever deleted recursively.
+ */
+export function makeRunner(exec: Exec): Runner {
+  return async (bin, args) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'agent-hub-codex-'));
+    try {
+      return await exec(bin, args, { timeout: 60000, maxBuffer: 64 * 1024 * 1024, cwd });
+    } finally {
+      await rmdir(cwd).catch(() => {});
+    }
+  };
+}
+
+/** The app's only external command (besides `open` at startup, R7): no shell, bounded time and output. */
+export const defaultRunner: Runner = makeRunner(execFileP);
 
 export async function findCodex(bins: readonly string[] = CODEX_BINS): Promise<string | null> {
   for (const b of bins) {

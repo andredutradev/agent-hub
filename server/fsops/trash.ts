@@ -147,7 +147,9 @@ export class TrashStore {
       }
       manifest.items = orphans;
       if (orphans.length === 0) {
-        await rm(entryDir, { recursive: true }).catch(() => {});
+        // the entry is empty again: remove it piece by piece, as restore() does (never recursive; anything
+        // unexpected inside stays where it is)
+        await this.removeEmptyEntry(entryId).catch(() => {});
         throw e;
       }
       await this.saveManifest(manifest).catch(() => {});
@@ -276,20 +278,26 @@ export class TrashStore {
       throw err;
     }
     this.forgetSizes(entryId);
+    await this.removeEmptyEntry(entryId);
+    return entry.items.map(({ to, from }) => ({ from: to, to: from }));
+  }
+
+  /** manifest, then the empty items/ folder, then the empty entry folder: rmdir fails if anything else is there. */
+  private async removeEmptyEntry(entryId: string): Promise<void> {
     const entryDir = join(this.dir, entryId);
     await unlink(join(entryDir, 'manifest.json'));
     await rmdir(join(entryDir, 'items')).catch(() => {});
     await rmdir(entryDir);
-    return entry.items.map(({ to, from }) => ({ from: to, to: from }));
   }
 
   /**
    * The only recursive delete in the app. Needs the literal confirmation 'esvaziar'. With `only`, deletes just
-   * those entry ids (what the person saw); unknown ids are ignored and every other entry stays.
+   * those entries (what the person saw): an entry goes only when its id and its manifest's createdAt both match,
+   * so an id that came back after a restore (a new entry) stays. Unknown ids are ignored; every other entry stays.
    */
-  async empty(confirm: string, only?: readonly string[]): Promise<number> {
+  async empty(confirm: string, only?: readonly { id: string; createdAt: string }[]): Promise<number> {
     if (confirm !== 'esvaziar') throw new Error("confirmação inválida: digite 'esvaziar'");
-    const wanted = only === undefined ? null : new Set(only);
+    const wanted = only === undefined ? null : new Map(only.map((e) => [e.id, e.createdAt]));
     this.forgetSizes();
     let hubSt, trashSt;
     try {
@@ -306,7 +314,11 @@ export class TrashStore {
     let count = 0;
     for (const name of await readdir(root)) {
       if (!ENTRY_RE.test(name)) continue;
-      if (wanted !== null && !wanted.has(name)) continue;
+      if (wanted !== null) {
+        if (!wanted.has(name)) continue;
+        const createdAt = await this.readEntry(name).then((m) => m.createdAt, () => null);
+        if (createdAt === null || createdAt !== wanted.get(name)) continue;
+      }
       const p = join(root, name);
       const st = await lstat(p);
       if (st.isSymbolicLink()) {

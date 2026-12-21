@@ -200,7 +200,7 @@ function EmptyTrashDialog({
     try {
       const r = await post<{ removed: number; skipped: number }>('/api/trash/empty', {
         confirm: typed.trim(),
-        entryIds: entries.map((e) => e.entryId),
+        entries: entries.map((e) => ({ id: e.entryId, createdAt: e.createdAt })),
       });
       toast({ kind: 'success', ...emptyOutcome(r) });
       onDone();

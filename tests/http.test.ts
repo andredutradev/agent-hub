@@ -311,6 +311,56 @@ describe('routes', () => {
     expect((await req(app, { url: '/api/journal/..%2F..%2Fetc' })).statusCode).toBe(400);
   });
 
+  it('I2: names with digits survive masking; free text is still masked; ops on that name work', async () => {
+    const { app, p } = await setup();
+    const name = 'superpowers-requesting-code-review-v2';
+    await mkdir(p(`.agents/skills/${name}`), { recursive: true });
+    await writeFile(p(`.agents/skills/${name}/SKILL.md`), `---\nname: ${name}\ndescription: usa Bearer ${SECRET}\n---\n`);
+    await symlink(p('.agents/skills/nowhere-0123456789abcdefghijklmnopqrstuv'), p(`.claude/skills/${name}-broken-link-0123456789`));
+    const r = await req(app, { url: '/api/inventory' });
+    expect(r.statusCode).toBe(200);
+    expect(r.body).not.toContain(SECRET);
+    const skill = r.json().skills.find((s: { name: string }) => s.name === name);
+    expect(skill).toBeDefined();
+    const copy = skill.copies[0];
+    expect(copy.path).toBe(p(`.agents/skills/${name}`));
+    expect(copy.realPath).toBe(p(`.agents/skills/${name}`));
+    expect(copy.frontmatter.name).toBe(name);
+    expect(copy.frontmatter.description).toContain('••••');
+    const plan = await post(app, '/api/plan', { requests: [{ op: 'activate', skill: name, agent: 'claude' }] });
+    expect(plan.statusCode).toBe(200);
+    expect(plan.json().steps[0]).toMatchObject({ kind: 'symlink', link: p(`.claude/skills/${name}`) });
+    // health: ids and paths intact (a fix needs the exact id), free text masked
+    const h = await req(app, { url: '/api/health' });
+    expect(h.body).not.toContain(SECRET);
+    const broken = h.json().find((i: { kind: string }) => i.kind === 'broken-link');
+    expect(broken.paths).toEqual([p(`.claude/skills/${name}-broken-link-0123456789`)]);
+    expect(broken.id).toBe(`broken-link:${p(`.claude/skills/${name}-broken-link-0123456789`)}`);
+    const fix = await post(app, '/api/plan', { requests: [{ op: 'fix', issueId: broken.id }] });
+    expect(fix.statusCode).toBe(200);
+  });
+
+  it('F5: a link inside a skill to /etc or to a folder outside is refused by editFile and by the file route', async () => {
+    const { app, ctx, p } = await setup();
+    await symlink('/etc/hosts', p('.claude/skills/graphify/hosts'));
+    await symlink('/etc', p('.claude/skills/graphify/etc'));
+    await symlink(p('outside'), p('.claude/skills/graphify/outdir'));
+    const id = await copyId(ctx, 'graphify', 'claude');
+    for (const rel of ['hosts', 'etc/hosts', 'outdir/secret.txt']) {
+      const read = await req(app, { url: `/api/skills/${id}/file?rel=${encodeURIComponent(rel)}` });
+      expect(read.statusCode).toBe(400);
+      expect(read.json().error).toBe('INVALID_INPUT');
+      expect(read.body).not.toContain('conteudo-de-fora-xyz');
+      expect(read.body).not.toContain('localhost');
+      const edit = await post(app, '/api/plan', {
+        requests: [{ op: 'editFile', copyId: id, relPath: rel, content: 'hack', baseHash: sha256('x') }],
+      });
+      expect(edit.statusCode).toBe(400);
+      expect(edit.json().error).toBe('INVALID_INPUT');
+    }
+    expect(await readFile(p('outside/secret.txt'), 'utf8')).toBe('conteudo-de-fora-xyz');
+  });
+
   it('inventory masks secrets present in mcp command', async () => {
     const { app } = await setup();
     const r = await req(app, { url: '/api/inventory' });
@@ -454,7 +504,7 @@ describe('routes', () => {
     expect(await readFile(p('.codex/config.toml'), 'utf8')).toContain(SECRET);
   });
 
-  it('trash empty deletes only the entry ids it was sent; the rest stays and is counted', async () => {
+  it('trash empty deletes only the entries it was sent (id + createdAt); the rest stays and is counted', async () => {
     const { app, ctx, p } = await setup();
     await writeFile(p('a.txt'), 'a');
     await mkdir(p('d'));
@@ -463,7 +513,11 @@ describe('routes', () => {
     const t = new TrashStore(ctx);
     const shown = await t.put([p('a.txt')], 'shown');
     await t.put([p('d/x'), p('d/y')], 'arrived-later');
-    const r = await post(app, '/api/trash/empty', { confirm: 'esvaziar', entryIds: [shown.entryId] });
+    const seen = (await t.list()).find((e) => e.entryId === shown.entryId)!;
+    // same id, other createdAt (an id that came back after a restore): nothing deleted
+    const stale = await post(app, '/api/trash/empty', { confirm: 'esvaziar', entries: [{ id: seen.entryId, createdAt: '2000-01-01T00:00:00.000Z' }] });
+    expect(stale.json()).toEqual({ removed: 0, skipped: 3 });
+    const r = await post(app, '/api/trash/empty', { confirm: 'esvaziar', entries: [{ id: seen.entryId, createdAt: seen.createdAt }] });
     expect(r.statusCode).toBe(200);
     expect(r.json()).toEqual({ removed: 1, skipped: 2 });
     expect((await t.list()).map((e) => e.op)).toEqual(['arrived-later']);
@@ -477,17 +531,22 @@ describe('routes', () => {
     // R19: never while an execute runs (its rollback may need what is in the trash)
     let release!: () => void;
     const held = withExecLock(() => new Promise<void>((r) => (release = r)));
-    const busy = await post(app, '/api/trash/empty', { confirm: 'esvaziar', entryIds: [] });
+    const busy = await post(app, '/api/trash/empty', { confirm: 'esvaziar', entries: [] });
     release();
     await held;
     expect(busy.statusCode).toBe(423);
     expect(busy.json().error).toBe('BUSY');
-    const ok = await post(app, '/api/trash/empty', { confirm: 'esvaziar', entryIds: [] });
+    const ok = await post(app, '/api/trash/empty', { confirm: 'esvaziar', entries: [] });
     expect(ok.statusCode).toBe(200);
     expect(ok.json()).toEqual({ removed: 0, skipped: 0 });
-    // entryIds is required and checked
+    // entries is required and checked: {id, createdAt} only
     expect((await post(app, '/api/trash/empty', { confirm: 'esvaziar' })).statusCode).toBe(400);
-    expect((await post(app, '/api/trash/empty', { confirm: 'esvaziar', entryIds: ['../x'] })).statusCode).toBe(400);
+    expect((await post(app, '/api/trash/empty', { confirm: 'esvaziar', entryIds: [] })).statusCode).toBe(400);
+    const bad2 = (entries: unknown) => post(app, '/api/trash/empty', { confirm: 'esvaziar', entries });
+    expect((await bad2([{ id: '../x', createdAt: '2026-12-21T15:30:05.000Z' }])).statusCode).toBe(400);
+    expect((await bad2(['20261221-153005-x'])).statusCode).toBe(400);
+    expect((await bad2([{ id: '20261221-153005-x' }])).statusCode).toBe(400);
+    expect((await bad2([{ id: '20261221-153005-x', createdAt: 'x', extra: 1 }])).statusCode).toBe(400);
   });
 });
 

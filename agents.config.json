@@ -15,7 +15,7 @@
       "readsShared": "links",
       "skillRoots": [
         { "path": "~/.claude/skills", "mode": "write", "exclude": ["synced", ".trash"] },
-        { "path": "~/.claude/skills/synced", "mode": "read" }
+        { "path": "~/.claude/skills/synced", "mode": "read", "bucketed": true }
       ],
       "instructions": "~/.claude/CLAUDE.md",
       "plugins": {

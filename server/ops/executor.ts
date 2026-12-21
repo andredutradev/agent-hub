@@ -51,7 +51,8 @@ const refuseOtherHome: Runner = async () => {
   throw new Error('codex só é consultado quando a home é a real');
 };
 
-export type ExecResult = { journalId: string; status: 'done'; verify?: Record<string, VerifyResult> };
+/** `warning`: the change is on disk, but something after it failed (e.g. the journal could not be marked done). */
+export type ExecResult = { journalId: string; status: 'done'; verify?: Record<string, VerifyResult>; warning?: string };
 
 export class Executor {
   private readonly trash: TrashStore;
@@ -82,7 +83,9 @@ export class Executor {
 
   /** Runs the plan; once it is done (and the lock released), asks Codex whether it sees what the plan changed. */
   async execute(plan: Plan): Promise<ExecResult> {
-    const res: ExecResult = { journalId: await this.run(plan), status: 'done' };
+    const { journalId, warning } = await this.run(plan);
+    const res: ExecResult = { journalId, status: 'done' };
+    if (warning !== undefined) res.warning = warning;
     if (plan.codexVerify?.length) res.verify = await this.verify(plan.codexVerify);
     return res;
   }
@@ -100,7 +103,7 @@ export class Executor {
     return out;
   }
 
-  private run(plan: Plan): Promise<string> {
+  private run(plan: Plan): Promise<{ journalId: string; warning?: string }> {
     return withExecLock(async () => {
       const stale = await staleKeys(plan.fingerprint);
       if (stale.length) throw new ExecError('STALE', 'o disco mudou desde a prévia; recarregue', { paths: stale });
@@ -139,8 +142,18 @@ export class Executor {
           .catch(() => {});
         throw passThrough(e);
       }
-      await this.journal.finish(journalId, 'done');
-      return journalId;
+      // every step is on disk: a journal that cannot be marked done must not turn that into an error (the
+      // panel would say "not done" about a change that happened). Warn, and log the detail to the terminal.
+      try {
+        await this.journal.finish(journalId, 'done');
+      } catch (e) {
+        console.error(`Agent Hub: operação ${journalId} concluída, mas o histórico não foi atualizado: ${(e as Error)?.message ?? e}`);
+        return {
+          journalId,
+          warning: 'Concluído, mas o histórico não registrou o fim da operação; desfazer pelo painel pode não estar disponível',
+        };
+      }
+      return { journalId };
     });
   }
 

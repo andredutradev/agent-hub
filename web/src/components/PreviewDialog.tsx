@@ -211,10 +211,11 @@ export function PreviewDialog({ requests, undoOf, home, agentNames = {}, onDone,
       const res = await post<ExecResult>('/api/execute', { planId: plan.id });
       if (!mounted.current) return;
       const lines = verifyLines(res.verify, plan.codexVerify);
+      const details = [...(res.warning ? [res.warning] : []), ...lines.map((l) => l.text)];
       toast({
-        kind: lines.some((l) => l.tone === 'warn') ? 'warn' : 'success',
+        kind: res.warning || lines.some((l) => l.tone === 'warn') ? 'warn' : 'success',
         title: `${plan.title} — concluído`,
-        ...(lines.length ? { detail: lines.map((l) => l.text).join(' · ') } : {}),
+        ...(details.length ? { detail: details.join(' · ') } : {}),
         action: { label: 'Desfazer', onClick: () => preview.open({ undoOf: res.journalId }) },
       });
       onDone?.(res);

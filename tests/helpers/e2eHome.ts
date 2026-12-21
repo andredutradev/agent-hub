@@ -3,6 +3,8 @@ import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { makeFakeHome } from './fakeHome.js';
 
+/** Claude's synced skills: a bucket folder (marked by a sibling `.bucket-<folder>` file) with the skills inside. */
+const BUCKET = 'c0ffee00-0000-4000-8000-000000000001_c0ffee00-0000-4000-8000-000000000002';
 const md = (n: string, d = 'Uma skill de exemplo', extra = '') => `---\nname: ${n}\ndescription: ${d}\n---\n\n# ${n}\n${extra}\n`;
 
 export async function buildE2eHome(): Promise<{ home: string; cleanup(): Promise<void> }> {
@@ -18,6 +20,9 @@ export async function buildE2eHome(): Promise<{ home: string; cleanup(): Promise
   '~/.claude/skills/frontend-design/SKILL.md': md('frontend-design'),
   '~/.claude/skills/bad-front/SKILL.md': '---\nname: [oops\n---\n',
   '~/.claude/skills/old.bak': 'backup solto',
+  [`~/.claude/skills/synced/.bucket-${BUCKET}`]: '',
+  [`~/.claude/skills/synced/${BUCKET}/docx/SKILL.md`]: md('docx', 'Documentos (sincronizada)'),
+  [`~/.claude/skills/synced/${BUCKET}/deep-research/SKILL.md`]: md('deep-research', 'Pesquisa (sincronizada)'),
   '~/.claude/settings.json': JSON.stringify({ enabledPlugins: { 'superpowers@claude-plugins-official': true, 'other@mk': false } }, null, 2) + '\n',
   '~/.claude/plugins/cache/claude-plugins-official/superpowers/7.0.2/skills/brainstorming/SKILL.md': md('brainstorming'),
   '~/.claude/plugins/cache/claude-plugins-official/superpowers/7.0.2/skills/writing-plans/SKILL.md': md('writing-plans'),

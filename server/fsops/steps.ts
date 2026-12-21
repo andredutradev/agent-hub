@@ -1,7 +1,7 @@
-import { cp, lstat, mkdir, readFile, readlink, realpath, rename, rmdir, symlink, unlink } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { cp, lstat, mkdir, readdir, readFile, readlink, realpath, rename, rmdir, symlink, unlink } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import type { Ctx } from '../ctx.js';
-import { hashDir, hashFile } from '../discovery/hash.js';
+import { hashDir, hashFile, MAX_BYTES, MAX_FILES } from '../discovery/hash.js';
 import type { Step } from '../ops/types.js';
 import { PolicyError, type PathPolicy } from '../security/paths.js';
 import { writeFileAtomic } from './atomic.js';
@@ -80,15 +80,32 @@ async function linkOrWritable(policy: PathPolicy, p: string): Promise<string> {
   return (await isLink(p)) ? policy.assertLinkPath(p) : policy.assertWritable(p);
 }
 
+/**
+ * R1 fallback: a path outside the write roots may still be a writable agent's instructions path (PathPolicy only
+ * registers those). Only for OUTSIDE_ROOTS: a READ_ONLY (or any other) refusal is never bypassed.
+ */
+function instructionsFallback(policy: PathPolicy, p: string, e: unknown): string | null {
+  return e instanceof PolicyError && e.code === 'OUTSIDE_ROOTS' ? policy.instructionsPath(p) : null;
+}
+
 /** What a trash step may move: a link itself (R3), a writable path, or a plain file at an agent's instructions path (R1). */
 async function trashable(policy: PathPolicy, p: string): Promise<string> {
   if (await isLink(p)) return policy.assertLinkPath(p);
   try {
     return await policy.assertWritable(p);
   } catch (e) {
-    const inst = e instanceof PolicyError ? policy.instructionsPath(p) : null;
+    const inst = instructionsFallback(policy, p, e);
     if (inst !== null && (await lst(inst))?.isFile()) return inst;
     throw e;
+  }
+}
+
+/** Where restoreTrash may put a plain file back: a writable path, or a writable agent's instructions path (R1). */
+async function restorableFile(policy: PathPolicy, p: string): Promise<void> {
+  try {
+    await policy.assertWritable(p);
+  } catch (e) {
+    if (instructionsFallback(policy, p, e) === null) throw e;
   }
 }
 
@@ -107,6 +124,30 @@ async function readableSource(policy: PathPolicy, from: string): Promise<string 
     if (policy.isInsideKnownRoot(from) || (real !== null && policy.isInsideKnownRoot(real))) return real;
     throw e;
   }
+}
+
+/**
+ * True when the tree under `dir` stays within MAX_FILES entries and MAX_BYTES (by lstat; links inside are counted,
+ * never followed). Stops counting as soon as a limit is passed.
+ */
+async function withinCopyLimits(dir: string): Promise<boolean> {
+  let files = 0;
+  let bytes = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    for (const d of await readdir(cur, { withFileTypes: true })) {
+      const p = join(cur, d.name);
+      if (d.isDirectory()) {
+        stack.push(p);
+        continue;
+      }
+      files++;
+      if (d.isFile()) bytes += (await lstat(p)).size;
+      if (files > MAX_FILES || bytes > MAX_BYTES) return false;
+    }
+  }
+  return true;
 }
 
 /** Policy-only check of one step, with no side effects. Run for every step before any is applied. */
@@ -143,7 +184,8 @@ export async function validateStep(step: Step, policy: PathPolicy, trash: TrashS
       if (!entry) throw new ExecError('STEP_FAILED', `entrada da lixeira não encontrada: ${step.entryId}`);
       for (const it of entry.items) {
         if (it.kind === 'link') await policy.assertLinkPath(it.from, { skipKindCheck: true });
-        else if (it.kind === 'dir' || policy.instructionsPath(it.from) === null) await policy.assertWritable(it.from);
+        else if (it.kind === 'dir') await policy.assertWritable(it.from);
+        else await restorableFile(policy, it.from);
       }
       return;
     }
@@ -257,6 +299,14 @@ export async function applyStep(
         throw new ExecError('STEP_FAILED', `a origem não é uma pasta: ${step.from}`, { paths: [step.from] });
       await mustNotExist(to);
       await parentMustExist(to);
+      // a link may lead to any folder (a repository, node_modules): cap what gets copied through it
+      if ((await isLink(step.from)) && !(await withinCopyLimits(src))) {
+        throw new ExecError(
+          'STEP_FAILED',
+          `a origem é grande demais para copiar pelo painel (mais de ${MAX_FILES} arquivos ou ${MAX_BYTES / (1024 * 1024)} MB): ${step.from}`,
+          { paths: [step.from] },
+        );
+      }
       try {
         await cp(src, to, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
       } catch (e) {

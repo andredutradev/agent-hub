@@ -239,12 +239,13 @@ describe('TrashStore safety', () => {
     expect(await readFile(join(home, 'victim/keep'), 'utf8')).toBe('k');
     expect(await readFile(join(home, 'victim/20261221-153005-x/manifest.json'), 'utf8')).toBe('{}');
   });
-  it('empty with entry ids deletes only those (unknown ids ignored) and keeps the rest', async () => {
+  it('empty with entries (id + createdAt) deletes only those (unknown ids ignored) and keeps the rest', async () => {
     const { home, ctx } = await setup({ '~/s/a': 'a', '~/s/b': 'b' });
     const t = new TrashStore({ ...ctx, now: () => new Date(2026, 11, 21, 15, 30, 5) });
     const a = await t.put([join(home, 's/a')], 'one');
     const b = await t.put([join(home, 's/b')], 'two');
-    expect(await t.empty('esvaziar', [a.entryId, '20991231-000000-nope'])).toBe(1);
+    const ea = (await t.list()).find((e) => e.entryId === a.entryId)!;
+    expect(await t.empty('esvaziar', [{ id: a.entryId, createdAt: ea.createdAt }, { id: '20991231-000000-nope', createdAt: ea.createdAt }])).toBe(1);
     expect((await t.list()).map((e) => e.entryId)).toEqual([b.entryId]);
     expect(await readFile(join(ctx.hubDir, 'trash', b.entryId, 'items', '1-b'), 'utf8')).toBe('b');
   });

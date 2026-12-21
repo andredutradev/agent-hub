@@ -19,7 +19,7 @@ import { planOps } from '../ops/planner.js';
 import type { OpRequest, Plan } from '../ops/types.js';
 import { securityHeaders } from '../security/guard.js';
 import { InvalidName, PolicyError } from '../security/paths.js';
-import { maskedFileView, maskObject, maskSecrets } from '../security/redact.js';
+import { maskedFileView, maskHealth, maskInventory, maskSecrets } from '../security/redact.js';
 
 export const MAX_READ = 1024 * 1024;
 export const HEARTBEAT_MS = 25_000;
@@ -265,9 +265,9 @@ export function registerApi(app: FastifyInstance, d: ApiDeps): void {
 
   app.get('/api/ping', async () => ({ app: 'agent-hub' }));
 
-  app.get('/api/inventory', async () => maskObject(await buildInventory(ctx)));
+  app.get('/api/inventory', async () => maskInventory(await buildInventory(ctx)));
 
-  app.get('/api/health', async () => maskObject(await findHealthIssues(await buildInventory(ctx), ctx)));
+  app.get('/api/health', async () => maskHealth(await findHealthIssues(await buildInventory(ctx), ctx)));
 
   app.get<{ Params: { copyId: string } }>('/api/skills/:copyId/files', { schema: { params: COPY_PARAMS } }, async (req) =>
     listSkillFiles(copyOr404(await buildInventory(ctx), req.params.copyId)),
@@ -319,14 +319,19 @@ export function registerApi(app: FastifyInstance, d: ApiDeps): void {
 
   app.get('/api/trash', async () => d.trash.listWithSizes());
 
-  app.post<{ Body: { confirm: string; entryIds: string[] } }>(
+  app.post<{ Body: { confirm: string; entries: { id: string; createdAt: string }[] } }>(
     '/api/trash/empty',
     {
       schema: {
         body: obj({
           confirm: str(64),
-          // R28: only the entries the person saw in the dialog; anything that arrived later stays
-          entryIds: { type: 'array', maxItems: 10_000, items: str(128, { pattern: '^[A-Za-z0-9-]+$' }) },
+          // R28: only the entries the person saw in the dialog; anything that arrived later stays. createdAt
+          // too: an id that came back after a restore is another entry and is not deleted (F10)
+          entries: {
+            type: 'array',
+            maxItems: 10_000,
+            items: obj({ id: str(128, { pattern: '^[A-Za-z0-9-]+$' }), createdAt: str(64) }),
+          },
         }),
       },
     },
@@ -334,7 +339,7 @@ export function registerApi(app: FastifyInstance, d: ApiDeps): void {
       if (req.body.confirm !== 'esvaziar') throw new HttpError(400, 'INVALID_INPUT', "para esvaziar a Lixeira, digite 'esvaziar'");
       // R19: an execute that fails may still restore from the trash: never empty it meanwhile
       return withExecLock(async () => {
-        const removed = await d.trash.empty(req.body.confirm, req.body.entryIds);
+        const removed = await d.trash.empty(req.body.confirm, req.body.entries);
         const skipped = (await d.trash.list()).reduce((n, e) => n + e.items.length, 0);
         return { removed, skipped };
       });

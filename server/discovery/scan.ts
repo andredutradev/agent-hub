@@ -64,15 +64,19 @@ async function safeHash(dir: string | null): Promise<string | 'too-large' | null
   }
 }
 
-type ScanRoot = { ref: RootRef; exclude: Set<string> };
+type ScanRoot = { ref: RootRef; exclude: Set<string>; bucketed: boolean };
 
 function rootsOf(ctx: Ctx): ScanRoot[] {
   const roots: ScanRoot[] = [
-    { ref: { owner: 'shared', mode: 'write', path: ctx.config.shared.skills }, exclude: new Set() },
+    { ref: { owner: 'shared', mode: 'write', path: ctx.config.shared.skills }, exclude: new Set(), bucketed: false },
   ];
   for (const a of ctx.config.agents) {
     for (const r of a.skillRoots) {
-      roots.push({ ref: { owner: a.id, mode: r.mode, path: r.path }, exclude: new Set(r.exclude ?? []) });
+      roots.push({
+        ref: { owner: a.id, mode: r.mode, path: r.path },
+        exclude: new Set(r.exclude ?? []),
+        bucketed: r.bucketed === true && r.mode === 'read',
+      });
     }
   }
   return roots;
@@ -111,18 +115,42 @@ export async function buildCopy(
   };
 }
 
+async function listNames(dir: string): Promise<string[] | null> {
+  try {
+    return (await readdir(dir)).sort();
+  } catch {
+    return null; // missing or unreadable
+  }
+}
+
+/** A bucket: a real folder (never a link) with a sibling `.bucket-<name>` marker file. */
+async function isBucket(root: string, name: string, names: string[]): Promise<boolean> {
+  if (!names.includes(`.bucket-${name}`)) return false;
+  try {
+    return (await lstat(join(root, name))).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 export async function scanRoots(ctx: Ctx): Promise<SkillCopy[]> {
   const policy = new PathPolicy(ctx);
   const out: SkillCopy[] = [];
-  for (const { ref: root, exclude: skip } of rootsOf(ctx)) {
-    let names: string[];
-    try {
-      names = await readdir(root.path);
-    } catch {
-      continue; // missing root
-    }
-    for (const name of names.sort()) {
+  for (const { ref: root, exclude: skip, bucketed } of rootsOf(ctx)) {
+    const names = await listNames(root.path);
+    if (names === null) continue;
+    for (const name of names) {
       if (name.startsWith('.') || skip.has(name)) continue;
+      if (bucketed && (await isBucket(root.path, name, names))) {
+        // one level only: the skills of the bucket, read-only like the root itself
+        const bucket = join(root.path, name);
+        for (const inner of (await listNames(bucket)) ?? []) {
+          if (inner.startsWith('.')) continue;
+          const copy = await buildCopy(join(bucket, inner), inner, root, policy);
+          if (copy) out.push(copy);
+        }
+        continue;
+      }
       const copy = await buildCopy(join(root.path, name), name, root, policy);
       if (copy) out.push(copy);
     }

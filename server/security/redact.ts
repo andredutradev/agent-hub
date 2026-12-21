@@ -1,3 +1,5 @@
+import type { HealthIssue, Inventory, SkillCopy } from '../discovery/types.js';
+
 const DOTS = '••••';
 const SENSITIVE_KEY = /token|key|secret|password|authorization/i;
 
@@ -97,4 +99,34 @@ export function maskedFileView(path: string, text: string): { content: string; m
   if (!MASKED_FILES.has(name)) return { content: text, masked: false };
   const content = maskSecrets(text);
   return { content, masked: content !== text };
+}
+
+/**
+ * What GET /api/inventory shows. Only fields that can hold a secret are masked: frontmatter free text and the MCP
+ * command line. Names, paths, ids, link targets and copy ids stay intact: the panel sends them back in ops, and a
+ * name like `…-review-v2` must not turn into `••••w-v2`.
+ */
+export function maskInventory(inv: Inventory): Inventory {
+  return {
+    ...inv,
+    skills: inv.skills.map((s) => ({
+      ...s,
+      copies: s.copies.map((c) => ({ ...c, frontmatter: maskFrontmatter(c.frontmatter) })),
+    })),
+    mcp: inv.mcp.map((m) => (m.command === undefined ? m : { ...m, command: maskSecrets(m.command) })),
+  };
+}
+
+function maskFrontmatter(fm: SkillCopy['frontmatter']): SkillCopy['frontmatter'] {
+  const out: SkillCopy['frontmatter'] = { ...fm, errors: fm.errors.map(maskSecrets) };
+  if (fm.description !== undefined) out.description = maskSecrets(fm.description);
+  return out;
+}
+
+/** Issue kinds whose detail quotes file content (the others are built from names and paths only). */
+const FREE_TEXT_DETAIL = new Set<HealthIssue['kind']>(['invalid-frontmatter', 'secret-in-config']);
+
+/** What GET /api/health shows: detail text quoted from files is masked; ids, titles and paths stay intact. */
+export function maskHealth(issues: HealthIssue[]): HealthIssue[] {
+  return issues.map((i) => (FREE_TEXT_DETAIL.has(i.kind) ? { ...i, detail: maskSecrets(i.detail) } : i));
 }
