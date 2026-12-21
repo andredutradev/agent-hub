@@ -28,8 +28,19 @@ export function validateSkillName(n: string): void {
   }
 }
 
+/** macOS volumes are case-insensitive (and may differ in Unicode normalization): compare on a folded key. */
+function key(p: string): string {
+  return p.normalize('NFC').toLowerCase();
+}
+
+function same(a: string, b: string): boolean {
+  return key(a) === key(b);
+}
+
 function inside(root: string, p: string): boolean {
-  return p === root || p.startsWith(root + sep);
+  const r = key(root);
+  const x = key(p);
+  return x === r || x.startsWith(r + sep);
 }
 
 /** Absolute, normalized, no NUL, no '..' segment (a '..' next to a link could escape lexically). */
@@ -49,7 +60,7 @@ function resolveReal(p: string): string {
   let cur = p;
   for (;;) {
     try {
-      return join(realpathSync(cur), ...tail);
+      return join(realpathSync.native(cur), ...tail);
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') throw new PolicyError('INVALID_PATH', `caminho não resolvível (${code}): ${p}`);
@@ -69,16 +80,22 @@ function resolveReal(p: string): string {
 }
 
 /** A root as configured and as the filesystem really sees it (/var vs /private/var). */
-type Root = { raw: string; real: string; file?: boolean };
+type Root = { raw: string; real: string; file?: boolean; broken?: boolean };
 
 function mkRoot(p: string, file = false): Root {
   const raw = normalize(p);
-  return { raw, real: resolveReal(raw), ...(file ? { file: true } : {}) };
+  const f = file ? { file: true } : {};
+  try {
+    return { raw, real: resolveReal(raw), ...f };
+  } catch {
+    // dangling link / loop / no permission: keep the raw path, mark it so nothing is written through it
+    return { raw, real: raw, broken: true, ...f };
+  }
 }
 
 function hit(roots: Root[], p: string): boolean {
   // a file root (instructions, settings, config) matches only itself, never "children"
-  return roots.some((r) => (r.file ? p === r.real || p === r.raw : inside(r.real, p) || inside(r.raw, p)));
+  return roots.some((r) => (r.file ? same(p, r.real) || same(p, r.raw) : inside(r.real, p) || inside(r.raw, p)));
 }
 
 function uniq(roots: Root[]): Root[] {
@@ -96,7 +113,7 @@ export class PathPolicy {
 
   constructor(ctx: Ctx) {
     const { config, hubDir, home } = ctx;
-    const homeReal = resolveReal(normalize(home));
+    const homeReal = mkRoot(home).real;
     const write: Root[] = [];
     const ro: Root[] = [];
     const known: Root[] = [];
@@ -129,17 +146,23 @@ export class PathPolicy {
       if (a.instructions) {
         // link-path root: the link itself (never followed), identified by real parent + basename
         const raw = normalize(a.instructions);
-        linkRoots.push(join(resolveReal(dirname(raw)), basename(raw)));
+        let parent = dirname(raw);
+        try {
+          parent = resolveReal(parent);
+        } catch {
+          // keep the raw parent
+        }
+        linkRoots.push(join(parent, basename(raw)));
       }
     }
 
     for (const root of write) {
-      if (root.real === homeReal || root.raw === normalize(home)) {
+      if (same(root.real, homeReal) || same(root.raw, home)) {
         throw new Error(`write root must not be the home directory: ${root.raw}`);
       }
     }
 
-    this.write = uniq(write);
+    this.write = uniq(write.filter((x) => !x.broken)); // fail closed on unresolvable roots
     this.readOnly = uniq(ro);
     this.known = uniq([...known, ...this.write, ...this.readOnly]);
     this.linkRoots = linkRoots;
@@ -151,6 +174,10 @@ export class PathPolicy {
     const lex = clean(p);
     const real = resolveReal(lex);
     if (hit(this.readOnly, real) || hit(this.readOnly, lex)) throw new PolicyError('READ_ONLY', `somente leitura: ${p}`);
+    // a directory that contains a read-only root must not be a target either (recursive steps would sweep it)
+    if (this.readOnly.some((r) => inside(real, r.real) || inside(lex, r.raw) || inside(real, r.raw))) {
+      throw new PolicyError('READ_ONLY', `contém uma pasta somente leitura: ${p}`);
+    }
     if (hit(this.write, real)) return real;
     if (hit(this.write, lex)) {
       if (o.allowExternal) return real;
@@ -166,10 +193,18 @@ export class PathPolicy {
     if (!base || lex === dirname(lex)) throw new PolicyError('INVALID_PATH', `caminho inválido: ${p}`);
     const cand = join(resolveReal(dirname(lex)), base);
     if (hit(this.readOnly, cand) || hit(this.readOnly, lex)) throw new PolicyError('READ_ONLY', `somente leitura: ${p}`);
-    if (this.linkRoots.includes(cand)) return cand;
-    const strictlyInside = this.write.some((r) => !r.file && inside(r.real, cand) && cand !== r.real);
-    if (strictlyInside) return cand;
-    throw new PolicyError('OUTSIDE_ROOTS', `fora das pastas permitidas: ${p}`);
+    const allowed =
+      this.linkRoots.some((l) => same(l, cand)) ||
+      this.write.some((r) => !r.file && inside(r.real, cand) && !same(cand, r.real));
+    if (!allowed) throw new PolicyError('OUTSIDE_ROOTS', `fora das pastas permitidas: ${p}`);
+    let st;
+    try {
+      st = lstatSync(cand);
+    } catch {
+      return cand; // does not exist yet: fine for creating a link
+    }
+    if (!st.isSymbolicLink()) throw new PolicyError('INVALID_PATH', `não é um link: ${p}`);
+    return cand;
   }
 
   isReadOnly(p: string): boolean {

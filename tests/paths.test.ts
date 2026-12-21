@@ -59,7 +59,7 @@ describe('PathPolicy', () => {
 
   it('rejects the home directory and siblings of roots', async () => {
     const { home, policy } = await setup();
-    expect(await code(policy.assertWritable(home))).toBe('OUTSIDE_ROOTS');
+    expect(await code(policy.assertWritable(home))).toBe('READ_ONLY'); // contains read-only roots
     expect(await code(policy.assertWritable(join(home, '.agents/skills-evil/x')))).toBe('OUTSIDE_ROOTS');
     expect(await code(policy.assertWritable(join(home, 'Documents/x')))).toBe('OUTSIDE_ROOTS');
   });
@@ -146,7 +146,8 @@ describe('PathPolicy', () => {
     const { home, policy } = await setup({ '~/.codex/AGENTS.md': 'plain file' });
     const claudeMd = join(home, '.claude/CLAUDE.md');
     expect(await policy.assertLinkPath(claudeMd)).toBe(claudeMd);
-    expect(await policy.assertLinkPath(join(home, '.codex/AGENTS.md'))).toBe(join(home, '.codex/AGENTS.md'));
+    // a regular file at the instructions path is not a link: unlinking it would delete real data
+    expect(await code(policy.assertLinkPath(join(home, '.codex/AGENTS.md')))).toBe('INVALID_PATH');
     // writing through the link lands on the shared file, which is a write root
     expect(await policy.assertWritable(claudeMd)).toBe(join(home, '.agents/AGENTS.md'));
     // a regular file at the instructions path is not writable (not a write root)
@@ -164,6 +165,47 @@ describe('PathPolicy', () => {
     expect(policy.isInsideKnownRoot(join(home, '.claude/plugins/cache/a'))).toBe(true);
     expect(policy.isInsideKnownRoot(join(home, 'dev/repo/skill'))).toBe(false);
     expect(policy.isInsideKnownRoot('/tmp/x')).toBe(false);
+  });
+});
+
+describe('PathPolicy hardening', () => {
+  it('case variants cannot bypass read-only', async () => {
+    const { home, policy } = await setup();
+    expect(await code(policy.assertWritable(join(home, '.claude/skills/SYNCED/x/SKILL.md')))).toBe('READ_ONLY');
+    expect(await code(policy.assertWritable(join(home, '.codex/skills/.SYSTEM/s/SKILL.md')))).toBe('READ_ONLY');
+    expect(await code(policy.assertWritable(join(home, '.claude/skills/.TRASH/new')))).toBe('READ_ONLY');
+    expect(await code(policy.assertWritable(join(home, '.AGENTS/.Skill-Lock.json')))).toBe('READ_ONLY');
+    expect(policy.isReadOnly(join(home, '.claude/skills/Synced/x'))).toBe(true);
+    expect(await code(policy.assertLinkPath(join(home, '.claude/skills/Synced')))).toBe('READ_ONLY');
+    expect(policy.isInsideKnownRoot(join(home, '.AGENTS/skills/a'))).toBe(true);
+  });
+
+  it('a directory containing a read-only root is read-only', async () => {
+    const { home, policy } = await setup();
+    expect(await code(policy.assertWritable(join(home, '.codex/skills')))).toBe('READ_ONLY');
+    expect(await code(policy.assertWritable(join(home, '.claude/skills')))).toBe('READ_ONLY');
+    expect(await code(policy.assertWritable(join(home, '.codex/skills/mine')))).toBe('OK');
+  });
+
+  it('assertLinkPath only accepts symlinks or missing paths', async () => {
+    const { home, policy } = await setup({ '~/.agents/skills/real/SKILL.md': 'x' });
+    expect(await code(policy.assertLinkPath(join(home, '.agents/skills/real')))).toBe('INVALID_PATH');
+    expect(await code(policy.assertLinkPath(join(home, '.agents/skills/real/SKILL.md')))).toBe('INVALID_PATH');
+    expect(await code(policy.assertLinkPath(join(home, '.agents/skills/not-yet')))).toBe('OK');
+    await expect(policy.assertLinkPath(join(home, '.agents/skills/real'))).rejects.toThrow(/não é um link/);
+  });
+
+  it('a dangling root does not crash the constructor and is not writable', async () => {
+    const fh = await makeFakeHome({
+      '~/.agents/skills/.keep': '',
+      '~/.claude/skills': { link: '~/nowhere' },
+      '~/.agents/AGENTS.md': { link: '~/nowhere2' },
+    });
+    cleanups.push(fh.cleanup);
+    const policy = new PathPolicy(fh.ctx);
+    expect(await code(policy.assertWritable(join(fh.home, '.claude/skills/x')))).toBe('INVALID_PATH'); // dangling: fail closed
+    expect(await code(policy.assertWritable(join(fh.home, '.agents/AGENTS.md')))).toBe('INVALID_PATH');
+    expect(await code(policy.assertWritable(join(fh.home, '.agents/skills/ok')))).toBe('OK');
   });
 });
 
