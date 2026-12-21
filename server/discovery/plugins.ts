@@ -125,10 +125,7 @@ export async function pluginSkillCopies(ctx: Ctx, plugins: PluginInfo[]): Promis
     const pluginName = p.id.split('@')[0]!;
     for (const dir of await skillDirs(p.installPath)) {
       const copy = await buildCopy(join(root.path, dir), `${pluginName}:${dir}`, root, policy);
-      if (!copy) continue;
-      // the plugin cache is its own root, so only links leaving it count as external
-      if (!copy.isLink) copy.external = false;
-      out.push(copy);
+      if (copy) out.push(copy);
     }
   }
   return out;

@@ -1,4 +1,5 @@
-import { writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readCodexDisabledSkills } from '../server/discovery/codexConfig.js';
@@ -71,6 +72,22 @@ describe('plugins', () => {
       root: { owner: 'claude', mode: 'read', plugin: 'superpowers@claude-plugins-official' },
     });
     expect(copies[0]!.frontmatter.name).toBe('brainstorming');
+  });
+
+  it('plugin installed outside the cache is external', async () => {
+    const { ctx } = await setup();
+    const outside = await mkdtemp(join(tmpdir(), 'agent-hub-outside-'));
+    try {
+      await mkdir(join(outside, 'skills/x'), { recursive: true });
+      await writeFile(join(outside, 'skills/x/SKILL.md'), skillMd('x'));
+      const copies = await pluginSkillCopies(ctx, [
+        { agent: 'claude', id: 'local@dir', enabled: true, installPath: outside, skillCount: 1, togglable: true },
+      ]);
+      expect(copies).toHaveLength(1);
+      expect(copies[0]!.external).toBe(true);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 
   it("codex plugin browser enabled, skill 'browser:b'", async () => {
