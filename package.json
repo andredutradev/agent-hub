@@ -7,7 +7,9 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "build": "vite build",
-    "start": "vite build && tsx server/index.ts"
+    "start": "vite build && NODE_ENV=production tsx server/index.ts",
+    "test:e2e": "vite build && playwright test",
+    "dev:fake": "tsx tests/helpers/devFake.ts"
   },
   "dependencies": {
     "@codemirror/lang-markdown": "^6.5.3",
@@ -29,6 +31,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/diff": "^7.0.2",
     "@types/node": "^26.6.12",
