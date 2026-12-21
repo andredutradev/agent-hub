@@ -13,5 +13,5 @@
     "resolveJsonModule": true,
     "isolatedModules": true
   },
-  "include": ["server", "web", "tests", "vitest.config.ts"]
+  "include": ["server", "web", "tests", "vitest.config.ts", "vite.config.ts"]
 }

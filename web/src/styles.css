@@ -1,0 +1,355 @@
+@import 'tailwindcss';
+
+/*
+ * Agent Hub — design tokens.
+ *
+ * Direction: a graphite instrument panel. The chrome stays neutral and quiet; color is spent on meaning
+ * only — each agent's own hue, and the state vocabulary. Primary actions are inverted neutral (not an accent
+ * hue) so they never compete with agent identity. Density follows professional tools (13px base, 28–32px rows).
+ *
+ * Themes: dark is the default (`<html data-theme="dark">`); light is the same system with inverted lightness.
+ * Components use the semantic variables below (or the Tailwind utilities mapped in @theme), never raw colors.
+ */
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* surfaces, back to front */
+  --bg: oklch(0.155 0.005 264);
+  --bg-sidebar: oklch(0.175 0.006 264);
+  --surface: oklch(0.195 0.007 264);
+  --surface-2: oklch(0.225 0.008 264);
+  --surface-hover: oklch(0.245 0.009 264);
+  --surface-active: oklch(0.275 0.01 264);
+
+  /* lines */
+  --border: oklch(0.275 0.008 264);
+  --border-strong: oklch(0.34 0.01 264);
+
+  /* text */
+  --text: oklch(0.955 0.003 264);
+  --text-2: oklch(0.77 0.008 264);
+  --text-3: oklch(0.64 0.01 264);
+  --text-inverse: oklch(0.17 0.005 264);
+
+  /* actions */
+  --primary: oklch(0.955 0.003 264);
+  --primary-hover: oklch(0.88 0.004 264);
+  --primary-text: oklch(0.17 0.005 264);
+  --focus: oklch(0.74 0.14 252);
+
+  /* feedback */
+  --ok: oklch(0.78 0.14 158);
+  --warn: oklch(0.83 0.14 80);
+  --danger: oklch(0.7 0.17 25);
+  --info: oklch(0.76 0.1 245);
+
+  /* how much of an agent's color tints its tile / mixes into its glyph */
+  --agent-tile: 17%;
+  --agent-ink: 78%;
+
+  /* state vocabulary: fg = icon + label, bg = chip fill */
+  --st-shared: oklch(0.8 0.11 180);
+  --st-linked: oklch(0.78 0.11 245);
+  --st-own: oklch(0.8 0.06 275);
+  --st-variant: oklch(0.83 0.13 80);
+  --st-plugin: oklch(0.77 0.12 300);
+  --st-external: oklch(0.78 0.12 345);
+  --st-broken: oklch(0.72 0.17 25);
+  --st-duplicate: oklch(0.79 0.14 55);
+  --st-disabled: oklch(0.62 0.01 264);
+  --st-off: oklch(0.52 0.008 264);
+  --st-fill: 14%;
+
+  --shadow-pop: 0 12px 32px -8px oklch(0 0 0 / 0.55), 0 2px 6px oklch(0 0 0 / 0.35);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  --bg: oklch(0.985 0.002 264);
+  --bg-sidebar: oklch(0.965 0.003 264);
+  --surface: oklch(1 0 0);
+  --surface-2: oklch(0.975 0.003 264);
+  --surface-hover: oklch(0.955 0.004 264);
+  --surface-active: oklch(0.93 0.005 264);
+
+  --border: oklch(0.91 0.004 264);
+  --border-strong: oklch(0.85 0.006 264);
+
+  --text: oklch(0.22 0.008 264);
+  --text-2: oklch(0.43 0.01 264);
+  --text-3: oklch(0.53 0.012 264);
+  --text-inverse: oklch(0.98 0.002 264);
+
+  --primary: oklch(0.23 0.008 264);
+  --primary-hover: oklch(0.33 0.01 264);
+  --primary-text: oklch(0.98 0.002 264);
+  --focus: oklch(0.56 0.18 255);
+
+  --ok: oklch(0.52 0.13 158);
+  --warn: oklch(0.56 0.13 70);
+  --danger: oklch(0.54 0.19 25);
+  --info: oklch(0.52 0.14 250);
+
+  --agent-tile: 13%;
+  --agent-ink: 85%;
+
+  --st-shared: oklch(0.5 0.1 185);
+  --st-linked: oklch(0.5 0.15 250);
+  --st-own: oklch(0.47 0.08 275);
+  --st-variant: oklch(0.53 0.12 70);
+  --st-plugin: oklch(0.5 0.17 300);
+  --st-external: oklch(0.52 0.17 350);
+  --st-broken: oklch(0.52 0.19 25);
+  --st-duplicate: oklch(0.54 0.15 50);
+  --st-disabled: oklch(0.52 0.01 264);
+  --st-off: oklch(0.6 0.008 264);
+  --st-fill: 11%;
+
+  --shadow-pop: 0 12px 32px -10px oklch(0.2 0.02 264 / 0.22), 0 2px 6px oklch(0.2 0.02 264 / 0.08);
+}
+
+@theme inline {
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+
+  --color-bg: var(--bg);
+  --color-sidebar: var(--bg-sidebar);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-hover: var(--surface-hover);
+  --color-surface-active: var(--surface-active);
+  --color-line: var(--border);
+  --color-line-strong: var(--border-strong);
+  --color-fg: var(--text);
+  --color-fg-2: var(--text-2);
+  --color-fg-3: var(--text-3);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-fg: var(--primary-text);
+  --color-focus: var(--focus);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
+
+  /* type scale (fixed rem, ratio ~1.15; 13px base) */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.375rem;
+  --text-lg: 1rem;
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 2rem;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+
+  --shadow-pop: var(--shadow-pop);
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    font-size: 16px;
+    background: var(--bg);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    min-height: 100dvh;
+  }
+  ::selection {
+    background: color-mix(in oklch, var(--focus) 35%, transparent);
+  }
+  /* one focus language everywhere: a 2px ring that clears the element */
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
+  button,
+  [role='button'] {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+}
+
+@layer components {
+  /* numbers that line up */
+  .num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum' 1;
+  }
+
+  /* panels: one elevation language, a hairline border, no shadow */
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+  }
+
+  /* agent identity: set --agent inline; tile and ink adapt to the theme */
+  .agent-tile {
+    background: color-mix(in oklch, var(--agent) var(--agent-tile), transparent);
+    color: color-mix(in oklch, var(--agent) var(--agent-ink), var(--text));
+    box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--agent) 22%, transparent);
+  }
+  .agent-wash {
+    background-image: radial-gradient(120% 140% at 0% 0%, color-mix(in oklch, var(--agent) 9%, transparent) 0%, transparent 55%);
+  }
+
+  /* state chip: set --st inline (var(--st-<state>)) */
+  .state-chip {
+    color: var(--st);
+    background: color-mix(in oklch, var(--st) var(--st-fill), transparent);
+  }
+  .state-dot {
+    background: var(--st);
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    height: 1.75rem;
+    padding: 0 0.625rem;
+    border-radius: var(--radius-md);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    transition:
+      background-color 150ms var(--ease-out-expo),
+      color 150ms var(--ease-out-expo),
+      border-color 150ms var(--ease-out-expo);
+  }
+  .btn-primary {
+    background: var(--primary);
+    color: var(--primary-text);
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: var(--primary-hover);
+  }
+  .btn-ghost {
+    color: var(--text-2);
+  }
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .btn-outline {
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+  }
+  .btn-outline:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
+  .btn:disabled {
+    opacity: 0.5;
+  }
+
+  .kbd {
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    padding: 0 0.3rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    color: var(--text-3);
+  }
+
+  /* loading placeholder */
+  .skeleton {
+    background: linear-gradient(90deg, var(--surface-2) 0%, var(--surface-hover) 50%, var(--surface-2) 100%);
+    background-size: 200% 100%;
+    animation: skeleton 1.4s ease-in-out infinite;
+    border-radius: var(--radius-md);
+  }
+
+  .live-dot {
+    position: relative;
+  }
+  .live-dot[data-status='live']::after {
+    content: '';
+    position: absolute;
+    inset: -3px;
+    border-radius: 999px;
+    border: 1px solid var(--ok);
+    animation: pulse 2.4s var(--ease-out-expo) infinite;
+  }
+
+  .toast-enter {
+    animation: toast-in 220ms var(--ease-out-expo);
+  }
+
+  .screen-enter {
+    animation: screen-in 200ms var(--ease-out-expo);
+  }
+}
+
+@keyframes skeleton {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+@keyframes pulse {
+  0% {
+    opacity: 0.8;
+    transform: scale(0.6);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+@keyframes screen-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .live-dot[data-status='live']::after {
+    display: none;
+  }
+}
