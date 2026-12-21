@@ -1,28 +1,16 @@
-import {
-  ArrowRight,
-  CircleCheck,
-  CircleX,
-  History,
-  Info,
-  LoaderCircle,
-  Lock,
-  RotateCcw,
-  SearchX,
-  TriangleAlert,
-  Undo2,
-  type LucideIcon,
-} from 'lucide-react';
+import { ArrowRight, CircleCheck, History, Lock, RotateCcw, SearchX } from 'lucide-react';
 import type { CSSProperties, ReactNode } from 'react';
 import { agentIdentity } from '../agents';
 import { get } from '../api';
 import { AgentIcon } from '../components/AgentIcon';
 import { StateBadge } from '../components/StateBadge';
-import { EmptyState, ErrorState, ScreenHeader, fullDate, plural, relativeTime } from '../components/ui';
+import { EmptyState, ErrorState, PanelHeader, ScreenHeader, SeverityDots, Tag, fullDate, plural, relativeTime } from '../components/ui';
 import { useNavigate } from '../nav';
 import { STATE_ORDER } from '../states';
-import type { HealthIssue, Inventory, JournalStatus, JournalSummary } from '../types';
+import { JOURNAL_STATUS, SEVERITY, SEVERITY_ORDER, type SeverityCount } from '../status';
+import type { HealthIssue, Inventory, JournalSummary } from '../types';
 import { useApi } from '../useApi';
-import { summarizeAgents, type AgentSummary, type InstructionsStatus, type SeverityCount } from './overview-data';
+import { summarizeAgents, type AgentSummary, type InstructionsStatus } from './overview-data';
 
 type OverviewData = { inv: Inventory; issues: HealthIssue[]; journal: JournalSummary[] };
 
@@ -204,15 +192,6 @@ function AgentCard({ s }: { s: AgentSummary }) {
   );
 }
 
-function Tag({ icon: Icon, children }: { icon: LucideIcon; children: string }) {
-  return (
-    <span className="inline-flex h-5 items-center gap-1 rounded-sm border border-line px-1.5 text-2xs font-medium text-fg-2">
-      <Icon size={10} strokeWidth={2.4} aria-hidden />
-      {children}
-    </span>
-  );
-}
-
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5 border-line px-3 py-3 not-first:border-l sm:px-4">
@@ -222,39 +201,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-const SEVERITY: Record<HealthIssue['severity'], { icon: LucideIcon; tone: string; one: string; many: string }> = {
-  error: { icon: CircleX, tone: 'text-danger', one: 'erro', many: 'erros' },
-  warn: { icon: TriangleAlert, tone: 'text-warn', one: 'aviso', many: 'avisos' },
-  info: { icon: Info, tone: 'text-info', one: 'informação', many: 'informações' },
-};
-
-function SeverityDots({ alerts }: { alerts: SeverityCount }) {
-  return (
-    <>
-      {(['error', 'warn', 'info'] as const)
-        .filter((k) => alerts[k] > 0)
-        .map((k) => {
-          const { icon: Icon, tone, one, many } = SEVERITY[k];
-          return (
-            <span key={k} className="num inline-flex items-center gap-0.5" title={plural(alerts[k], one, many)}>
-              <Icon size={12} className={tone} aria-hidden />
-              {alerts[k]}
-              <span className="sr-only"> {alerts[k] === 1 ? one : many}</span>
-            </span>
-          );
-        })}
-    </>
-  );
-}
-
 // ---------- timeline ----------
-
-const STATUS: Record<JournalStatus, { label: string; icon: LucideIcon; tone: string; spin?: boolean }> = {
-  done: { label: 'Concluída', icon: CircleCheck, tone: 'text-ok' },
-  'rolled-back': { label: 'Revertida', icon: Undo2, tone: 'text-warn' },
-  failed: { label: 'Falhou', icon: CircleX, tone: 'text-danger' },
-  running: { label: 'Em andamento', icon: LoaderCircle, tone: 'text-info', spin: true },
-};
 
 function Timeline({ journal, total }: { journal: JournalSummary[]; total: number }) {
   const go = useNavigate();
@@ -275,7 +222,7 @@ function Timeline({ journal, total }: { journal: JournalSummary[]; total: number
       ) : (
         <ol className="relative px-4 py-2">
           {journal.map((j, i) => {
-            const st = STATUS[j.status];
+            const st = JOURNAL_STATUS[j.status];
             const last = i === journal.length - 1;
             return (
               <li key={j.id} className="relative flex gap-3 py-2">
@@ -330,7 +277,7 @@ function HealthSummary({ issues }: { issues: HealthIssue[] }) {
       ) : (
         <>
           <dl className="grid grid-cols-3 border-b border-line">
-            {(['error', 'warn', 'info'] as const).map((k) => {
+            {SEVERITY_ORDER.map((k) => {
               const { icon: Icon, tone, many } = SEVERITY[k];
               return (
                 <div key={k} className="flex flex-col gap-0.5 px-4 py-3 not-first:border-l not-first:border-line">
@@ -360,17 +307,6 @@ function HealthSummary({ issues }: { issues: HealthIssue[] }) {
         </>
       )}
     </section>
-  );
-}
-
-function PanelHeader({ id, title, children }: { id: string; title: string; children?: ReactNode }) {
-  return (
-    <div className="flex h-11 items-center justify-between gap-2 border-b border-line pr-2 pl-4">
-      <h2 id={id} className="text-sm font-semibold text-fg">
-        {title}
-      </h2>
-      {children}
-    </div>
   );
 }
 

@@ -1,7 +1,8 @@
+import type { SeverityCount } from '../status';
 import type { AgentInfo, CellState, HealthIssue, Inventory } from '../types';
 
 export type InstructionsStatus = 'shared' | 'own' | 'missing' | 'none';
-export type SeverityCount = Record<HealthIssue['severity'], number>;
+export type { SeverityCount };
 
 export type AgentSummary = {
   agent: AgentInfo;

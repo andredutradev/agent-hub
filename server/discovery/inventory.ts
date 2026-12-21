@@ -162,5 +162,6 @@ export async function buildInventory(ctx: Ctx): Promise<Inventory> {
     mcp: await readMcpServers(ctx),
     instructions: await instructionsInfo(ctx),
     generatedAt: ctx.now().toISOString(),
+    home: ctx.home,
   };
 }

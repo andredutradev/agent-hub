@@ -71,6 +71,7 @@ const inv: Inventory = {
     },
   },
   generatedAt: '2026-12-21T00:00:00.000Z',
+  home: H,
 };
 
 const issue = (id: string, severity: HealthIssue['severity'], paths: string[]): HealthIssue => ({

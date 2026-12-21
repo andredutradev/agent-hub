@@ -1,6 +1,7 @@
 import { CircleAlert, RotateCcw, type LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { ApiError } from '../api';
+import { SEVERITY, SEVERITY_ORDER, type SeverityCount } from '../status';
 
 /** Title row of every screen: title, one line of context, actions on the right. */
 export function ScreenHeader({ title, subtitle, actions }: { title: string; subtitle?: ReactNode; actions?: ReactNode }) {
@@ -76,3 +77,43 @@ export const fullDate = (iso: string) => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : dtf.format(d);
 };
+
+/** Header row of a panel: a section title and optional actions on the right. */
+export function PanelHeader({ id, title, children }: { id: string; title: string; children?: ReactNode }) {
+  return (
+    <div className="flex h-11 items-center justify-between gap-2 border-b border-line pr-2 pl-4">
+      <h2 id={id} className="text-sm font-semibold text-fg">
+        {title}
+      </h2>
+      {children}
+    </div>
+  );
+}
+
+/** A small neutral label with an icon ("somente leitura"). */
+export function Tag({ icon: Icon, children }: { icon: LucideIcon; children: string }) {
+  return (
+    <span className="inline-flex h-5 items-center gap-1 rounded-sm border border-line px-1.5 text-2xs font-medium text-fg-2">
+      <Icon size={10} strokeWidth={2.4} aria-hidden />
+      {children}
+    </span>
+  );
+}
+
+/** Counts by severity as icon + number, with the names for screen readers. Zero counts are left out. */
+export function SeverityDots({ alerts }: { alerts: SeverityCount }) {
+  return (
+    <>
+      {SEVERITY_ORDER.filter((k) => alerts[k] > 0).map((k) => {
+        const { icon: Icon, tone, one, many } = SEVERITY[k];
+        return (
+          <span key={k} className="num inline-flex items-center gap-0.5" title={plural(alerts[k], one, many)}>
+            <Icon size={12} className={tone} aria-hidden />
+            {alerts[k]}
+            <span className="sr-only"> {alerts[k] === 1 ? one : many}</span>
+          </span>
+        );
+      })}
+    </>
+  );
+}

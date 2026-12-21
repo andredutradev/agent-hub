@@ -58,8 +58,9 @@
   --st-external: oklch(0.78 0.12 345);
   --st-broken: oklch(0.72 0.17 25);
   --st-duplicate: oklch(0.79 0.14 55);
-  --st-disabled: oklch(0.62 0.01 264);
-  --st-off: oklch(0.52 0.008 264);
+  /* off/disabled: quiet but still AA (≥4.5:1 on the chip over surface, surface-2 and hover); disabled leans warm */
+  --st-disabled: oklch(0.72 0.035 50);
+  --st-off: oklch(0.7 0.008 264);
   --st-fill: 14%;
 
   --shadow-pop: 0 12px 32px -8px oklch(0 0 0 / 0.55), 0 2px 6px oklch(0 0 0 / 0.35);
@@ -104,8 +105,8 @@
   --st-external: oklch(0.52 0.17 350);
   --st-broken: oklch(0.52 0.19 25);
   --st-duplicate: oklch(0.54 0.15 50);
-  --st-disabled: oklch(0.52 0.01 264);
-  --st-off: oklch(0.6 0.008 264);
+  --st-disabled: oklch(0.48 0.05 45);
+  --st-off: oklch(0.48 0.008 264);
   --st-fill: 11%;
 
   --shadow-pop: 0 12px 32px -10px oklch(0.2 0.02 264 / 0.22), 0 2px 6px oklch(0.2 0.02 264 / 0.08);
@@ -300,6 +301,126 @@
     animation: pulse 2.4s var(--ease-out-expo) infinite;
   }
 
+  /* preview dialog (native <dialog>, modal) */
+  .preview-dialog[open] {
+    animation: dialog-in 200ms var(--ease-out-expo);
+  }
+  .preview-dialog::backdrop {
+    background: oklch(0.1 0.01 264 / 0.55);
+  }
+  [data-theme='light'] .preview-dialog::backdrop {
+    background: oklch(0.25 0.01 264 / 0.35);
+  }
+  .warn-block {
+    background: color-mix(in oklch, var(--warn) 12%, transparent);
+    border: 1px solid color-mix(in oklch, var(--warn) 35%, transparent);
+  }
+  /* step group headings: the verb carries the meaning, the color only echoes it */
+  .step-group {
+    color: var(--text);
+  }
+  .step-group > svg {
+    color: var(--text-2);
+  }
+  .step-link > svg,
+  .step-create > svg,
+  .step-restore > svg {
+    color: var(--st-linked);
+  }
+  .step-write > svg {
+    color: var(--warn);
+  }
+  .step-trash > svg {
+    color: var(--danger);
+  }
+
+  /* skills matrix */
+  .matrix-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    height: 2.5rem;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    color: var(--text-2);
+  }
+  .matrix-group > td {
+    background: var(--surface-2);
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+  }
+  tbody:first-of-type .matrix-group > td {
+    border-top: 0;
+  }
+  .matrix-row > * {
+    border-bottom: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
+  }
+  .matrix-row:hover > * {
+    background: var(--surface-hover);
+  }
+  .matrix-row[aria-selected='true'] > * {
+    background: color-mix(in srgb, var(--focus) 9%, var(--surface));
+  }
+  .matrix-check {
+    accent-color: var(--primary);
+  }
+  .filter-chip {
+    box-shadow: inset 0 0 0 1px transparent;
+    transition: box-shadow 150ms var(--ease-out-expo), background-color 150ms var(--ease-out-expo);
+  }
+  .filter-chip:hover {
+    background: var(--surface-hover);
+  }
+  .filter-chip[aria-pressed='true'] {
+    box-shadow: inset 0 0 0 1px var(--text-2);
+    background: var(--surface-2);
+  }
+  .btn-danger {
+    color: var(--danger);
+  }
+  .btn-danger:hover:not(:disabled) {
+    background: color-mix(in oklch, var(--danger) 12%, transparent);
+  }
+
+  /* on/off switch of a matrix cell */
+  .switch {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+    width: 1.75rem;
+    height: 1rem;
+    border-radius: 999px;
+    background: var(--surface-active);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+    transition: background-color 150ms var(--ease-out-expo);
+  }
+  .switch::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 0.75rem;
+    height: 0.75rem;
+    border-radius: 999px;
+    background: var(--text-2);
+    transition:
+      transform 180ms var(--ease-out-expo),
+      background-color 150ms var(--ease-out-expo);
+  }
+  .switch[aria-checked='true'] {
+    background: color-mix(in oklch, var(--agent, var(--focus)) 70%, var(--surface));
+    box-shadow: none;
+  }
+  .switch[aria-checked='true']::after {
+    transform: translateX(0.75rem);
+    background: oklch(0.99 0 0);
+  }
+  .switch:hover:not(:disabled) {
+    box-shadow: inset 0 0 0 1px var(--text-3);
+  }
+
   .toast-enter {
     animation: toast-in 220ms var(--ease-out-expo);
   }
@@ -331,6 +452,12 @@
   from {
     opacity: 0;
     transform: translateY(8px) scale(0.98);
+  }
+}
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
   }
 }
 @keyframes screen-in {

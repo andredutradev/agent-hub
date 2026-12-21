@@ -59,6 +59,8 @@ export type Inventory = {
   mcp: McpInfo[];
   instructions: InstructionsInfo;
   generatedAt: string;
+  /** The home the server works on: the UI shows paths under it with `~` (it never guesses the home itself). */
+  home: string;
 };
 
 export type HealthIssue = {

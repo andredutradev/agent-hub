@@ -108,6 +108,9 @@ describe('buildInventory', () => {
     expect(names).toEqual([...names].sort());
     expect(() => new Date(inv.generatedAt).toISOString()).not.toThrow();
   });
+  it('home: the home the server works on (the UI shows paths with ~)', () => {
+    expect(inv.home).toBe(home);
+  });
   it('codex plugin skill disabled via skills.config gives disabled', async () => {
     const fh = await makeFakeHome({
       '~/.codex/plugins/cache/openai-bundled/browser/26.1/skills/b/SKILL.md': md('b'),
