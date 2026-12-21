@@ -78,6 +78,39 @@ function rootsOf(ctx: Ctx): ScanRoot[] {
   return roots;
 }
 
+/** Builds one SkillCopy for a directory entry; null for loose files, links to files or unreadable entries. */
+export async function buildCopy(
+  path: string,
+  name: string,
+  root: RootRef,
+  policy: PathPolicy,
+): Promise<SkillCopy | null> {
+  let isLink: boolean;
+  try {
+    isLink = (await lstat(path)).isSymbolicLink();
+  } catch {
+    return null;
+  }
+  const link = isLink ? await resolveLink(path) : { realPath: path as string | null, linkTarget: undefined };
+  const realPath = isLink ? link.realPath : path;
+  if (realPath !== null && !(await isDir(realPath))) return null; // loose files and links to files
+  const frontmatter = await readFrontmatter(realPath);
+  const hash = await safeHash(realPath);
+  if (realPath !== null && hash === null) frontmatter.errors.push('unreadable');
+  return {
+    id: createHash('sha1').update(path).digest('hex').slice(0, 12),
+    name,
+    path,
+    isLink,
+    ...(link.linkTarget !== undefined ? { linkTarget: link.linkTarget } : {}),
+    realPath,
+    root: { ...root },
+    frontmatter,
+    hash,
+    external: realPath !== null && !policy.isInsideKnownRoot(realPath),
+  };
+}
+
 export async function scanRoots(ctx: Ctx): Promise<SkillCopy[]> {
   const policy = new PathPolicy(ctx);
   const out: SkillCopy[] = [];
@@ -90,32 +123,8 @@ export async function scanRoots(ctx: Ctx): Promise<SkillCopy[]> {
     }
     for (const name of names.sort()) {
       if (name.startsWith('.') || skip.has(name)) continue;
-      const path = join(root.path, name);
-      let isLink: boolean;
-      try {
-        isLink = (await lstat(path)).isSymbolicLink();
-      } catch {
-        continue;
-      }
-      const link = isLink ? await resolveLink(path) : { realPath: path as string | null, linkTarget: undefined };
-      const realPath = isLink ? link.realPath : path;
-      if (realPath !== null && !(await isDir(realPath))) continue; // loose files and links to files
-      const frontmatter = await readFrontmatter(realPath);
-      const hash = await safeHash(realPath);
-      if (realPath !== null && hash === null) frontmatter.errors.push('unreadable');
-      const copy: SkillCopy = {
-        id: createHash('sha1').update(path).digest('hex').slice(0, 12),
-        name,
-        path,
-        isLink,
-        ...(link.linkTarget !== undefined ? { linkTarget: link.linkTarget } : {}),
-        realPath,
-        root: { ...root },
-        frontmatter,
-        hash,
-        external: realPath !== null && !policy.isInsideKnownRoot(realPath),
-      };
-      out.push(copy);
+      const copy = await buildCopy(join(root.path, name), name, root, policy);
+      if (copy) out.push(copy);
     }
   }
   return out;

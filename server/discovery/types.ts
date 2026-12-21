@@ -14,3 +14,15 @@ export type SkillCopy = {
   hash: string | 'too-large' | null;
   external: boolean;
 };
+
+export type PluginInfo = {
+  agent: AgentId;
+  id: string;
+  enabled: boolean;
+  version?: string;
+  installPath?: string;
+  skillCount: number;
+  togglable: boolean;
+};
+
+export type McpInfo = { agent: AgentId; name: string; command?: string };
