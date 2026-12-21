@@ -6,6 +6,15 @@ import type { Inventory } from '../discovery/types.js';
 import { PlanError } from './errors.js';
 import { fingerprint } from './executor.js';
 import {
+  planCreate,
+  planEditFile,
+  planEditInstructions,
+  planFix,
+  planRename,
+  planRestoreTrash,
+  planTogglePlugin,
+} from './planFiles.js';
+import {
   planActivate,
   planCopyTo,
   planDeactivate,
@@ -21,7 +30,7 @@ import type { OpRequest, Plan, Step } from './types.js';
 type Role = 'vacate' | 'create' | 'modify' | 'read';
 type Touch = { path: string; role: Role; req: number };
 
-function touchesOf(step: Step): { path: string; role: Role }[] {
+function touchesOf(step: Step, st: PlanState): { path: string; role: Role }[] {
   switch (step.kind) {
     case 'symlink':
       return [
@@ -48,17 +57,20 @@ function touchesOf(step: Step): { path: string; role: Role }[] {
     case 'writeFile':
       return [{ path: step.path, role: 'modify' }];
     case 'restoreTrash':
-      return [];
+      return (st.restores.get(step.entryId) ?? []).map((path) => ({ path, role: 'create' as const }));
   }
 }
 
 const key = (p: string) => resolve(p).normalize('NFC').toLowerCase();
 const overlaps = (a: string, b: string) => a === b || a.startsWith(b + sep) || b.startsWith(a + sep);
 
+const insideOrSame = (k: string, dir: string) => k === dir || k.startsWith(dir + sep);
+
 /**
  * Two steps may not touch the same path (or one inside the other). Allowed: two reads; and, inside one request,
- * a step that frees a path followed by one that puts something there (unlink/move away then symlink/move in), or
- * one that creates a path followed by one that depends on it (move into shared then link to it).
+ * a step that frees a path followed by one that puts something there (unlink/move away then symlink/move in),
+ * one that creates a path followed by one that depends on it (move into shared then link to it), and work
+ * inside a folder the same request created earlier (mkdir X then write X/SKILL.md).
  */
 function assertNoConflict(touches: Touch[]): void {
   for (let j = 0; j < touches.length; j++) {
@@ -72,6 +84,17 @@ function assertNoConflict(touches: Touch[]): void {
       if (a.req === b.req && ka === kb) {
         if (a.role === 'vacate' && b.role === 'create') continue;
         if (a.role === 'create' && b.role === 'read') continue;
+      }
+      if (
+        a.req === b.req &&
+        ka !== kb &&
+        touches.slice(0, i + 1).some((c) => {
+          if (c.req !== a.req || c.role !== 'create') return false;
+          const kc = key(c.path);
+          return insideOrSame(ka, kc) && insideOrSame(kb, kc);
+        })
+      ) {
+        continue;
       }
       throw new PlanError('CONFLICT', `duas operações mexem no mesmo caminho: ${b.path}`);
     }
@@ -92,8 +115,22 @@ function planOne(req: OpRequest, inv: Inventory, ctx: Ctx, st: PlanState): Promi
       return planCopyTo(req, inv, ctx);
     case 'remove':
       return planRemove(req, inv, ctx, st);
+    case 'create':
+      return planCreate(req, inv, ctx);
+    case 'rename':
+      return planRename(req, inv, ctx, st);
+    case 'editFile':
+      return planEditFile(req, inv, ctx, st);
+    case 'editInstructions':
+      return planEditInstructions(req, inv, st);
+    case 'togglePlugin':
+      return planTogglePlugin(req, inv, ctx, st);
+    case 'restoreTrash':
+      return planRestoreTrash(req, ctx, st);
+    case 'fix':
+      return planFix(req, inv, ctx);
     default:
-      throw new Error(`operação ainda não suportada pelo planejador: ${req.op}`);
+      throw new PlanError('NOT_FOUND', `operação desconhecida: ${(req as { op: unknown }).op}`);
   }
 }
 
@@ -118,7 +155,7 @@ export async function planOps(reqs: OpRequest[], ctx: Ctx, opts: { state?: PlanS
         step = { ...s, content: st.final(s.path)! };
       }
       steps.push(step);
-      for (const t of touchesOf(step)) touches.push({ ...t, req });
+      for (const t of touchesOf(step, st)) touches.push({ ...t, req });
     }
     for (const v of p.codexVerify) touches.push({ path: dirname(v.skillMd), role: 'read', req });
   });
@@ -143,7 +180,7 @@ export async function planOps(reqs: OpRequest[], ctx: Ctx, opts: { state?: PlanS
     fingerprint: await fingerprint([...new Set(acted.map((t) => t.path))]),
   };
   // files whose text the plan was built from: their state when read, not now (a later edit must make it STALE)
-  for (const path of st.edited) plan.fingerprint[path] = st.readPrints.get(path)!;
+  for (const path of [...st.edited, ...st.pinned]) plan.fingerprint[path] = st.readPrints.get(path)!;
   if (codexVerify.length) plan.codexVerify = codexVerify;
   return plan;
 }

@@ -14,6 +14,7 @@ import {
 } from '../fsops/steps.js';
 import { CrossVolumeError, TrashStore } from '../fsops/trash.js';
 import { PathPolicy, PolicyError } from '../security/paths.js';
+import { defaultRunner, verifyCodexSkill, type Runner, type VerifyResult } from './codexVerify.js';
 import type { Plan, Step } from './types.js';
 
 export { ExecError, fingerprint } from '../fsops/steps.js';
@@ -31,21 +32,53 @@ function passThrough(e: unknown): unknown {
   return new ExecError('STEP_FAILED', (e as Error)?.message ?? String(e), { cause: e });
 }
 
+export type ExecResult = { journalId: string; status: 'done'; verify?: Record<string, VerifyResult> };
+
 export class Executor {
   private readonly trash: TrashStore;
   private readonly journal: JournalStore;
   private readonly policy: () => PathPolicy;
+  private readonly verifyRunner: Runner;
+  private readonly codexBins: readonly string[] | undefined;
 
   constructor(
     private readonly ctx: Ctx,
-    deps: { trash?: TrashStore; journal?: JournalStore; policy?: () => PathPolicy } = {},
+    deps: {
+      trash?: TrashStore;
+      journal?: JournalStore;
+      policy?: () => PathPolicy;
+      verifyRunner?: Runner;
+      codexBins?: readonly string[];
+    } = {},
   ) {
     this.trash = deps.trash ?? new TrashStore(ctx);
     this.journal = deps.journal ?? new JournalStore(ctx);
     this.policy = deps.policy ?? (() => new PathPolicy(ctx));
+    this.verifyRunner = deps.verifyRunner ?? defaultRunner;
+    this.codexBins = deps.codexBins;
   }
 
-  async execute(plan: Plan): Promise<{ journalId: string; status: 'done' }> {
+  /** Runs the plan; once it is done (and the lock released), asks Codex whether it sees what the plan changed. */
+  async execute(plan: Plan): Promise<ExecResult> {
+    const res: ExecResult = { journalId: await this.run(plan), status: 'done' };
+    if (plan.codexVerify?.length) res.verify = await this.verify(plan.codexVerify);
+    return res;
+  }
+
+  /** One Codex run per execution, shared by all checks; a failed check is 'unavailable', never an error. */
+  private async verify(items: NonNullable<Plan['codexVerify']>): Promise<Record<string, VerifyResult>> {
+    let output: Promise<string> | undefined;
+    const once: Runner = (bin, args) => (output ??= this.verifyRunner(bin, args));
+    const out: Record<string, VerifyResult> = {};
+    for (const v of items) {
+      out[v.skillMd] = await verifyCodexSkill(v.skillMd, v.expectVisible, once, { bins: this.codexBins }).catch(
+        () => 'unavailable' as const,
+      );
+    }
+    return out;
+  }
+
+  private async run(plan: Plan): Promise<string> {
     if (busy) throw new ExecError('BUSY', 'outra operação está em andamento');
     busy = true;
     try {
@@ -87,7 +120,7 @@ export class Executor {
         throw passThrough(e);
       }
       await this.journal.finish(journalId, 'done');
-      return { journalId, status: 'done' };
+      return journalId;
     } finally {
       busy = false;
     }

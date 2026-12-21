@@ -80,6 +80,18 @@ async function linkOrWritable(policy: PathPolicy, p: string): Promise<string> {
   return (await isLink(p)) ? policy.assertLinkPath(p) : policy.assertWritable(p);
 }
 
+/** What a trash step may move: a link itself (R3), a writable path, or a plain file at an agent's instructions path (R1). */
+async function trashable(policy: PathPolicy, p: string): Promise<string> {
+  if (await isLink(p)) return policy.assertLinkPath(p);
+  try {
+    return await policy.assertWritable(p);
+  } catch (e) {
+    const inst = e instanceof PolicyError ? policy.instructionsPath(p) : null;
+    if (inst !== null && (await lst(inst))?.isFile()) return inst;
+    throw e;
+  }
+}
+
 /** Copy source: writable, or anything readable inside a known root (a plugin skill, for example). */
 async function readableSource(policy: PathPolicy, from: string): Promise<string | null> {
   try {
@@ -123,14 +135,15 @@ export async function validateStep(step: Step, policy: PathPolicy, trash: TrashS
       await policy.assertWritable(step.to);
       return;
     case 'trash':
-      await anyOf(policy, step.path);
+      if (await lst(step.path)) await trashable(policy, step.path);
+      else await anyOf(policy, step.path);
       return;
     case 'restoreTrash': {
       const entry = (await trash.list()).find((x) => x.entryId === step.entryId);
       if (!entry) throw new ExecError('STEP_FAILED', `entrada da lixeira não encontrada: ${step.entryId}`);
       for (const it of entry.items) {
         if (it.kind === 'link') await policy.assertLinkPath(it.from, { skipKindCheck: true });
-        else await policy.assertWritable(it.from);
+        else if (it.kind === 'dir' || policy.instructionsPath(it.from) === null) await policy.assertWritable(it.from);
       }
       return;
     }
@@ -170,7 +183,7 @@ function renameOrCrossVolume(from: string, to: string): Promise<void> {
 const same = (s: Step): StepResult['journalUndo'] => [s as StoredStep];
 
 async function trashPath(p: string, deps: StepDeps): Promise<StepResult> {
-  const target = await linkOrWritable(deps.policy, p);
+  const target = await trashable(deps.policy, p);
   if (!(await lst(target))) throw new ExecError('STEP_FAILED', `não existe: ${p}`, { paths: [p] });
   const { entryId } = await deps.trash.put([target], deps.opLabel);
   const undo: Step = { kind: 'restoreTrash', entryId };

@@ -211,6 +211,20 @@ export class PathPolicy {
     return cand;
   }
 
+  /**
+   * R1: the agent instructions path itself (real parent + basename) when `p` is one, else null. Such a path is a
+   * link-path root; a plain file there may only go to the trash (never written through).
+   */
+  instructionsPath(p: string): string | null {
+    try {
+      const lex = clean(p);
+      const cand = join(resolveReal(dirname(lex)), basename(lex));
+      return this.linkRoots.some((l) => same(l, cand)) ? cand : null;
+    } catch {
+      return null;
+    }
+  }
+
   isReadOnly(p: string): boolean {
     let lex: string;
     try {

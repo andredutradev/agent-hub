@@ -9,7 +9,11 @@ export type PlanCode =
   | 'READ_ONLY'
   | 'READ_ONLY_AGENT'
   | 'CONFLICT'
-  | 'NOT_FOUND';
+  | 'NOT_FOUND'
+  | 'STALE'
+  | 'NOT_FIXABLE'
+  | 'EXTERNAL_NEEDS_CONFIRM'
+  | 'INVALID_INPUT';
 
 /** A business rule refused a request while planning. `message` is pt-BR; `suggest` is a request the UI can offer instead. */
 export class PlanError extends Error {

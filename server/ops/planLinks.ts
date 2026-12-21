@@ -22,6 +22,20 @@ export class PlanState {
   /** Fingerprint of each file as it was read (same format as the executor's), so an edit made later is STALE. */
   readonly readPrints = new Map<string, string>();
   readonly edited = new Set<string>();
+  /** Files the plan read (not edited through `set`) whose state when read must still hold at execution. */
+  readonly pinned = new Set<string>();
+  /** Original paths of each trash entry a restoreTrash step of the plan puts back. */
+  readonly restores = new Map<string, string[]>();
+
+  /** Bytes of a regular file, pinned in the fingerprint as read; null when it is missing or not a regular file. */
+  async bytes(path: string): Promise<Buffer | null> {
+    const st = await lstat(path).catch(() => null);
+    if (!st?.isFile()) return null;
+    const bytes = await readFile(path);
+    this.readPrints.set(path, `file:${createHash('sha256').update(bytes).digest('hex')}`);
+    this.pinned.add(path);
+    return bytes;
+  }
 
   async text(path: string): Promise<string> {
     let t = this.texts.get(path);
@@ -57,12 +71,12 @@ export class PlanState {
 }
 
 /** The request variant whose `op` includes K (activate and deactivate share one variant). */
-type Req<K extends OpRequest['op']> = OpRequest extends infer R ? (R extends { op: infer O } ? (K extends O ? R : never) : never) : never;
+export type Req<K extends OpRequest['op']> = OpRequest extends infer R ? (R extends { op: infer O } ? (K extends O ? R : never) : never) : never;
 
 const norm = (p: string) => p.normalize('NFC').toLowerCase();
-const samePath = (a: string | null, b: string | null) => a !== null && b !== null && norm(a) === norm(b);
+export const samePath = (a: string | null, b: string | null) => a !== null && b !== null && norm(a) === norm(b);
 
-async function exists(p: string): Promise<boolean> {
+export async function exists(p: string): Promise<boolean> {
   try {
     await lstat(p);
     return true;
@@ -71,26 +85,26 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
-function part(title: string, steps: Step[] = [], warnings: string[] = [], codexVerify: PlanPart['codexVerify'] = []): PlanPart {
+export function part(title: string, steps: Step[] = [], warnings: string[] = [], codexVerify: PlanPart['codexVerify'] = []): PlanPart {
   return { title, steps, warnings, codexVerify };
 }
 
 // ---------- lookups ----------
 
-function agentOf(ctx: Ctx, id: string): AgentConfig {
+export function agentOf(ctx: Ctx, id: string): AgentConfig {
   const a = ctx.config.agents.find((x) => x.id === id);
   if (!a) throw new PlanError('NOT_FOUND', `agente desconhecido: ${id}`);
   return a;
 }
 
 /** The agent's first write root ("root of an agent"); refused for agents the panel cannot change. */
-function writeRoot(agent: AgentConfig): string {
+export function writeRoot(agent: AgentConfig): string {
   const root = agent.skillRoots.find((r) => r.mode === 'write');
   if (!agent.writable || !root) throw new PlanError('READ_ONLY_AGENT', `${agent.name} é somente leitura no painel`);
   return root.path;
 }
 
-function writableAgent(ctx: Ctx, id: string): AgentConfig {
+export function writableAgent(ctx: Ctx, id: string): AgentConfig {
   const a = agentOf(ctx, id);
   writeRoot(a);
   return a;
@@ -102,7 +116,7 @@ function findSkill(inv: Inventory, name: string): Skill {
   return s;
 }
 
-function findCopy(inv: Inventory, copyId: string): { skill: Skill; copy: SkillCopy } {
+export function findCopy(inv: Inventory, copyId: string): { skill: Skill; copy: SkillCopy } {
   for (const skill of inv.skills) {
     const copy = skill.copies.find((c) => c.id === copyId);
     if (copy) return { skill, copy };
@@ -120,7 +134,7 @@ const cellCopies = (skill: Skill, cell: Cell) => skill.copies.filter((c) => cell
  * Whether link `c` stops working when `target` goes away: for a link target, `c` must point at that link's path
  * (a link straight to the same external folder does not depend on it); for a folder, same real path.
  */
-function dependsOn(c: SkillCopy, target: SkillCopy): boolean {
+export function dependsOn(c: SkillCopy, target: SkillCopy): boolean {
   if (!c.isLink || c.id === target.id) return false;
   if (!target.isLink) return samePath(c.realPath, target.realPath);
   return c.linkTarget !== undefined && samePath(resolve(dirname(c.path), c.linkTarget), target.path);
@@ -146,7 +160,7 @@ function notShared(ctx: Ctx, skill: Skill, agentId: string): PlanError {
 
 // ---------- Codex config ----------
 
-const isCodex = (ctx: Ctx, agentId: string) => codexPlugins(ctx)?.agent === agentId;
+export const isCodex = (ctx: Ctx, agentId: string) => codexPlugins(ctx)?.agent === agentId;
 
 function parseToml(text: string): Record<string, unknown> {
   try {
@@ -157,7 +171,7 @@ function parseToml(text: string): Record<string, unknown> {
 }
 
 /** Raw `path` values of `[[skills.config]]` blocks with enabled = false that point to `<realDir>/SKILL.md`. */
-async function blocksFor(text: string, realDir: string): Promise<string[]> {
+export async function blocksFor(text: string, realDir: string): Promise<string[]> {
   const skills = parseToml(text).skills;
   const list = typeof skills === 'object' && skills !== null ? (skills as Record<string, unknown>).config : undefined;
   if (!Array.isArray(list)) return [];
@@ -174,7 +188,7 @@ async function blocksFor(text: string, realDir: string): Promise<string[]> {
 }
 
 /** Applies `edit` to the Codex config text of the plan; one writeFile step when the text changed. */
-async function editCodex(ctx: Ctx, st: PlanState, edit: (text: string) => Promise<string>): Promise<Step[]> {
+export async function editCodex(ctx: Ctx, st: PlanState, edit: (text: string) => Promise<string>): Promise<Step[]> {
   const c = codexPlugins(ctx);
   if (!c) return [];
   const before = await st.text(c.config);

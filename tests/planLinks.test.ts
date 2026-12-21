@@ -12,6 +12,11 @@ import { makeFakeHome } from './helpers/fakeHome.js';
 
 const md = (n: string, extra = '') => `---\nname: ${n}\ndescription: d\n---\n${extra}\n`;
 
+/** Never runs the real codex binary (it would read the real ~/.codex). */
+const noCodex = async (): Promise<string> => {
+  throw new Error('codex not run in tests');
+};
+
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
@@ -156,7 +161,7 @@ describe('planOps: link and folder operations', () => {
       { kind: 'move', from: env.p('.claude/skills/graphify'), to: env.p('.agents/skills/graphify') },
       { kind: 'symlink', link: env.p('.claude/skills/graphify'), target: env.p('.agents/skills/graphify') },
     ]);
-    await new Executor(env.ctx).execute(plan);
+    await new Executor(env.ctx, { verifyRunner: noCodex }).execute(plan);
     const after = await buildInventory(env.ctx);
     expect(states(after, 'graphify', 'claude')).toEqual(['linked']);
     expect(states(after, 'graphify', 'codex')).toEqual(['shared']);
@@ -181,7 +186,7 @@ describe('planOps: link and folder operations', () => {
     expect(plan.warnings).toContain('Claude Code perde acesso a ui-review');
     expect(plan.title).toBe('Tornar ui-review própria do Codex');
 
-    await new Executor(env.ctx).execute(plan);
+    await new Executor(env.ctx, { verifyRunner: noCodex }).execute(plan);
     const after = await buildInventory(env.ctx);
     expect(states(after, 'ui-review', 'codex')).toEqual(['own']);
     expect(states(after, 'ui-review', 'claude')).toEqual(['off']);
@@ -200,7 +205,7 @@ describe('planOps: link and folder operations', () => {
     ]);
     expect(plan.warnings).toContain('Codex perde acesso a ui-review');
 
-    await new Executor(env.ctx).execute(plan);
+    await new Executor(env.ctx, { verifyRunner: noCodex }).execute(plan);
     const after = await buildInventory(env.ctx);
     expect(states(after, 'ui-review', 'claude')).toEqual(['own']);
     expect(states(after, 'ui-review', 'codex')).toEqual(['off']);
@@ -216,7 +221,7 @@ describe('planOps: link and folder operations', () => {
     ]);
     expect(plan.title).toBe('Remover ui-review');
 
-    await new Executor(env.ctx).execute(plan);
+    await new Executor(env.ctx, { verifyRunner: noCodex }).execute(plan);
     const after = await buildInventory(env.ctx);
     expect(after.skills.find((s) => s.name === 'ui-review')).toBeUndefined();
     expect(await exists(env.p('.claude/skills/ui-review'))).toBe(false);
@@ -232,7 +237,7 @@ describe('planOps: link and folder operations', () => {
     expect(plan.steps).toEqual([{ kind: 'trash', path: env.p('.agents/skills/monisystem-desk') }]);
     expect(JSON.stringify(plan.steps)).not.toContain('external-store');
 
-    await new Executor(env.ctx).execute(plan);
+    await new Executor(env.ctx, { verifyRunner: noCodex }).execute(plan);
     expect(await readFile(join(env.ext, 'SKILL.md'), 'utf8')).toBe(md('monisystem-desk'));
     expect(await readlink(env.p('.claude/skills/monisystem-desk'))).toBe(env.ext);
     expect(await exists(env.p('.agents/skills/monisystem-desk'))).toBe(false);
@@ -251,7 +256,7 @@ describe('planOps: link and folder operations', () => {
       { kind: 'trash', path: env.p('.agents/skills/monisystem-desk') },
       { kind: 'unlink', link: env.p('.claude/skills/monisystem-desk') },
     ]);
-    await new Executor(env.ctx).execute(plan);
+    await new Executor(env.ctx, { verifyRunner: noCodex }).execute(plan);
     const after = await buildInventory(env.ctx);
     expect(after.skills.find((s) => s.name === 'monisystem-desk')).toBeUndefined();
     expect(after.skills.some((s) => Object.values(s.cells).some((c) => c.states.includes('broken')))).toBe(false);
@@ -265,7 +270,7 @@ describe('planOps: link and folder operations', () => {
       { kind: 'move', from: env.p('.agents/skills/monisystem-desk'), to: env.p('.codex/skills/monisystem-desk') },
     ]);
     expect(plan.warnings).not.toContain('Claude Code perde acesso a monisystem-desk');
-    await new Executor(env.ctx).execute(plan);
+    await new Executor(env.ctx, { verifyRunner: noCodex }).execute(plan);
     expect(await readlink(env.p('.claude/skills/monisystem-desk'))).toBe(env.ext);
     const after = await buildInventory(env.ctx);
     expect(states(after, 'monisystem-desk', 'claude')).toEqual(['external']);
@@ -284,7 +289,7 @@ describe('planOps: link and folder operations', () => {
     const plan = await planOps([{ op: 'deactivate', skill: 'ui-review', agent: 'codex' }], env.ctx, {
       state: new EditAfterRead(),
     });
-    await expect(new Executor(env.ctx).execute(plan)).rejects.toMatchObject({ code: 'STALE' });
+    await expect(new Executor(env.ctx, { verifyRunner: noCodex }).execute(plan)).rejects.toMatchObject({ code: 'STALE' });
     expect(await readFile(env.p('.codex/config.toml'), 'utf8')).toContain('# editado por outro programa');
   });
 
@@ -323,7 +328,7 @@ describe('planOps: link and folder operations', () => {
     expect(plan.steps.map((s) => s.kind)).toEqual(['symlink', 'symlink']);
     expect(plan.title).toBe('2 operações');
     expect(plan.requests).toHaveLength(2);
-    await new Executor(env.ctx).execute(plan);
+    await new Executor(env.ctx, { verifyRunner: noCodex }).execute(plan);
     const after = await buildInventory(env.ctx);
     expect(states(after, 'neumorphism', 'claude')).toEqual(['linked']);
     expect(states(after, 'seo-review', 'claude')).toEqual(['linked']);
@@ -343,7 +348,7 @@ describe('planOps: link and folder operations', () => {
     expect(content).toContain(env.p('.agents/skills/ui-review/SKILL.md'));
     expect(content).toContain(env.p('.agents/skills/neumorphism/SKILL.md'));
     expect(plan.codexVerify).toHaveLength(2);
-    await new Executor(env.ctx).execute(plan);
+    await new Executor(env.ctx, { verifyRunner: noCodex }).execute(plan);
     const after = await buildInventory(env.ctx);
     expect(states(after, 'ui-review', 'codex')).toEqual(['disabled']);
     expect(states(after, 'neumorphism', 'codex')).toEqual(['disabled']);
@@ -383,6 +388,6 @@ describe('planOps: link and folder operations', () => {
       [env.p('.agents/skills/ui-review'), env.p('.codex/skills/ui-review'), env.p('.claude/skills/ui-review')].sort(),
     );
     await writeFile(env.p('.agents/skills/ui-review/SKILL.md'), 'mudou');
-    await expect(new Executor(env.ctx).execute(plan)).rejects.toMatchObject({ code: 'STALE' });
+    await expect(new Executor(env.ctx, { verifyRunner: noCodex }).execute(plan)).rejects.toMatchObject({ code: 'STALE' });
   });
 });
