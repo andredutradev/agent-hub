@@ -17,7 +17,7 @@ export type {
 } from '../../server/discovery/types.js';
 export type { OpRequest, Plan, Step } from '../../server/ops/types.js';
 export type { JournalEntry, JournalFile, JournalStatus, JournalSummary, StoredRequest, StoredStep } from '../../server/fsops/journal.js';
-export type { TrashEntry, TrashItem } from '../../server/fsops/trash.js';
+export type { SizedTrashItem, TrashEntry, TrashEntryView, TrashItem } from '../../server/fsops/trash.js';
 
 /** GET /api/skills/:copyId/file and the like. */
 export type FileView = { content: string; masked: boolean; hash: string };

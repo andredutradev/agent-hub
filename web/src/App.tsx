@@ -6,10 +6,13 @@ import { Sidebar } from './components/Sidebar';
 import { ToastProvider } from './components/Toast';
 import { LiveProvider, useLiveStatus } from './live';
 import { NavContext, SCREENS, loadScreen, mayLeave, saveScreen, type ScreenId } from './nav';
+import { Health } from './screens/Health';
+import { History } from './screens/History';
 import { Instructions } from './screens/Instructions';
 import { Matrix } from './screens/Matrix';
 import { Overview } from './screens/Overview';
-import { Placeholder } from './screens/Placeholder';
+import { Plugins } from './screens/Plugins';
+import { Trash } from './screens/Trash';
 import { applyTheme, storedTheme, type Theme } from './theme';
 
 export function App() {
@@ -78,8 +81,14 @@ function Shell() {
               <Matrix />
             ) : screen === 'instructions' ? (
               <Instructions />
+            ) : screen === 'plugins' ? (
+              <Plugins />
+            ) : screen === 'health' ? (
+              <Health />
+            ) : screen === 'history' ? (
+              <History />
             ) : (
-              <Placeholder title={SCREENS.find((s) => s.id === screen)!.label} />
+              <Trash />
             )}
           </div>
         </main>

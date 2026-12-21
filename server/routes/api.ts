@@ -317,7 +317,7 @@ export function registerApi(app: FastifyInstance, d: ApiDeps): void {
     },
   );
 
-  app.get('/api/trash', async () => d.trash.list());
+  app.get('/api/trash', async () => d.trash.listWithSizes());
 
   app.post<{ Body: { confirm: string } }>(
     '/api/trash/empty',

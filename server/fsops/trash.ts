@@ -6,6 +6,30 @@ import { writeFileAtomic } from './atomic.js';
 
 export type TrashItem = { from: string; to: string; kind: 'dir' | 'file' | 'link'; hash?: string };
 export type TrashEntry = { entryId: string; op: string; createdAt: string; items: TrashItem[]; status?: 'partial' };
+/** What GET /api/trash shows: each item with its size in bytes (`capped`: counting stopped at the limit). */
+export type SizedTrashItem = TrashItem & { size: number; capped?: true };
+export type TrashEntryView = Omit<TrashEntry, 'items'> & { items: SizedTrashItem[] };
+
+/** Most filesystem entries counted per item: a huge folder (node_modules) never stalls the list. */
+export const SIZE_LIMIT = 20_000;
+
+/** Bytes under `p`, by lstat: links count their own size and are never followed. */
+async function sizeOf(p: string, limit: number): Promise<{ size: number; capped: boolean }> {
+  let size = 0;
+  let seen = 0;
+  const stack = [p];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    if (++seen > limit) return { size, capped: true };
+    const st = await lstat(cur).catch(() => null);
+    if (!st) continue;
+    if (st.isDirectory()) {
+      const names = await readdir(cur).catch(() => [] as string[]);
+      for (const n of names) stack.push(join(cur, n));
+    } else size += st.size;
+  }
+  return { size, capped: false };
+}
 
 const pad = (n: number, w = 2) => String(n).padStart(w, '0');
 
@@ -39,7 +63,7 @@ const ENTRY_RE = /^\d{8}-\d{6}-[a-z0-9-]+$/;
 export class TrashStore {
   constructor(
     private ctx: Ctx,
-    private deps: { rename?: Rename } = {},
+    private deps: { rename?: Rename; sizeLimit?: number } = {},
   ) {}
 
   private get rename(): Rename {
@@ -146,6 +170,21 @@ export class TrashStore {
       } catch {
         /* entry without a readable manifest is ignored */
       }
+    }
+    return out;
+  }
+
+  /** list() plus the size of each item (only for display: planning and restoring use list()). */
+  async listWithSizes(): Promise<TrashEntryView[]> {
+    const limit = this.deps.sizeLimit ?? SIZE_LIMIT;
+    const out: TrashEntryView[] = [];
+    for (const e of await this.list()) {
+      const items: SizedTrashItem[] = [];
+      for (const it of e.items) {
+        const { size, capped } = await sizeOf(it.to, limit);
+        items.push(capped ? { ...it, size, capped: true } : { ...it, size });
+      }
+      out.push({ ...e, items });
     }
     return out;
   }

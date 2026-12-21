@@ -116,6 +116,34 @@ describe('TrashStore', () => {
     const { ctx } = await setup();
     expect(await new TrashStore(ctx).empty('esvaziar')).toBe(0);
   });
+  it('listWithSizes adds the byte size of each item (links not followed); list() stays without sizes', async () => {
+    const { home, ctx } = await setup({
+      '~/s/dir/SKILL.md': 'abcd',
+      '~/s/dir/sub/x.txt': '123456',
+      '~/s/big/a': 'x'.repeat(100),
+      '~/s/link': { link: '~/s/big' },
+    });
+    const t = new TrashStore({ ...ctx, now: when });
+    await t.put([join(home, 's/dir'), join(home, 's/link')], 'remove');
+    const [e] = await t.listWithSizes();
+    expect(e!.items[0]!.size).toBe(10);
+    // a link counts its own size, never the 100 bytes it points to
+    expect(e!.items[1]!.size).toBeLessThan(100);
+    expect(e!.items[1]!.size).toBeGreaterThan(0);
+    expect(e!.items.every((i) => i.capped === undefined)).toBe(true);
+    const [plain] = await t.list();
+    expect('size' in plain!.items[0]!).toBe(false);
+  });
+  it('listWithSizes stops counting a huge folder and marks it capped', async () => {
+    const files: Record<string, string> = {};
+    for (let i = 0; i < 30; i++) files[`~/s/dir/f${i}`] = 'ab';
+    const { home, ctx } = await setup(files);
+    const t = new TrashStore({ ...ctx, now: when }, { sizeLimit: 10 });
+    await t.put([join(home, 's/dir')], 'remove');
+    const [e] = await t.listWithSizes();
+    expect(e!.items[0]!.capped).toBe(true);
+    expect(e!.items[0]!.size).toBeLessThan(60);
+  });
 });
 
 describe('TrashStore safety', () => {
