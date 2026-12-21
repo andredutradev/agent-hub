@@ -26,3 +26,37 @@ export type PluginInfo = {
 };
 
 export type McpInfo = { agent: AgentId; name: string; command?: string };
+
+export type CellState =
+  | 'shared'
+  | 'linked'
+  | 'own'
+  | 'variant'
+  | 'plugin'
+  | 'external'
+  | 'broken'
+  | 'duplicate'
+  | 'disabled'
+  | 'off';
+
+export type Cell = { states: CellState[]; copyIds: string[]; writable: boolean };
+
+export type Skill = { name: string; copies: SkillCopy[]; cells: Record<AgentId, Cell>; lockTracked: boolean };
+
+export type AgentInfo = { id: AgentId; name: string; color: string; writable: boolean; present: boolean };
+
+export type InstructionsInfo = {
+  path: string;
+  realPath: string | null;
+  hash: string | null;
+  perAgent: Record<AgentId, { path: string; isLinkToShared: boolean; exists: boolean }>;
+};
+
+export type Inventory = {
+  agents: AgentInfo[];
+  skills: Skill[];
+  plugins: PluginInfo[];
+  mcp: McpInfo[];
+  instructions: InstructionsInfo;
+  generatedAt: string;
+};
