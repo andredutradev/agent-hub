@@ -40,9 +40,55 @@ describe('maskSecrets', () => {
     expect(maskSecrets('keyboard shortcuts')).toBe('keyboard shortcuts');
     expect(maskSecrets('PATH=/usr/bin')).toBe('PATH=/usr/bin');
     expect(maskSecrets('"max_tokens": 4096')).toBe('"max_tokens": 4096');
-    expect(maskSecrets('/Users/someone/dev/github.com/org/repository-name')).toBe(
-      '/Users/someone/dev/github.com/org/repository-name',
+    expect(maskSecrets('/Users/x/dev/some-long-path_with_digits2/abcdefghijklmnopqrstuvwxyz1234')).toBe(
+      '/Users/x/dev/some-long-path_with_digits2/abcdefghijklmnopqrstuvwxyz1234',
     );
+  });
+
+  it('masks whole Authorization credentials of any scheme (S1)', () => {
+    expect(maskSecrets('Authorization: Token abcdef123456')).toBe('Authorization: Token ••••3456');
+    const d = maskSecrets('Authorization: Digest username="a", response="deadbeefcafe1234"');
+    expect(d).not.toContain('deadbeef');
+    expect(d).not.toContain('username="a"');
+    expect(d.startsWith('Authorization: Digest ••••')).toBe(true);
+  });
+
+  it('masks unquoted multi-word values after colon (S1)', () => {
+    const out = maskSecrets('password: my secret pass\nnext: line');
+    expect(out).toBe('password: ••••pass\nnext: line');
+    expect(out).not.toContain('secret');
+  });
+
+  it('masks numeric values under sensitive keys but not count keys (S2)', () => {
+    expect(maskSecrets('password=123456')).toBe('password=••••3456');
+    expect(maskSecrets('{"token": 123456789}')).toBe('{"token": ••••6789}');
+    expect(maskSecrets('"max_tokens": 4096')).toBe('"max_tokens": 4096');
+    expect(maskSecrets('"api_key": true')).toBe('"api_key": true');
+  });
+
+  it('masks lowercase schemes but not prose (S4)', () => {
+    expect(maskSecrets('bearer abc.def.ghi')).toBe('bearer ••••.ghi');
+    expect(maskSecrets('basic ZWxhc3RpYzpzZWNyZXQ=')).toBe('basic ••••ZXQ=');
+    expect(maskSecrets('use basic authentication here')).toBe('use basic authentication here');
+    expect(maskSecrets('Basic usage notes')).toBe('Basic usage notes');
+  });
+
+  it('masks letters-only long runs but keeps lowercase words and SHAs (S5, I4)', () => {
+    const upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMN';
+    expect(maskSecrets(`x ${upper} y`)).toBe('x ••••KLMN y');
+    const mixed = 'AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGhIjKl';
+    expect(maskSecrets(mixed)).toBe('••••IjKl');
+    const word = 'abcdefghijklmnopqrstuvwxyzabcdefghijkl';
+    expect(maskSecrets(word)).toBe(word);
+    const sha = 'da39a3ee5e6b4b0d3255bfef95601890afd80709';
+    expect(maskSecrets(`commit ${sha}`)).toBe(`commit ${sha}`);
+    const sha256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+    expect(maskSecrets(sha256)).toBe(sha256);
+  });
+
+  it('masks JWTs', () => {
+    expect(maskSecrets('t=eyJhbGciOi.eyJzdWIiOiIx.c2lnbmF0dXJl x')).toContain('••••');
+    expect(maskSecrets('eyJhbGciOi.eyJzdWIiOiIx.c2lnbmF0dXJl')).toBe('••••dXJl');
   });
 
   it('is idempotent', () => {
@@ -74,5 +120,18 @@ describe('maskObject', () => {
     });
     expect(out).not.toBe(input);
     expect(out.env).not.toBe(input.env);
+  });
+
+  it('masks every leaf below a sensitive key (S3)', () => {
+    const input = { password: ['abcdefgh'], secret: { a: 'xyzxyzxyz', b: [{ c: 'qwertyuiop' }] }, Token: 123456, max_tokens: 4096, ok: true };
+    const out = maskObject(input);
+    expect(out).toEqual({
+      password: ['••••efgh'],
+      secret: { a: '••••zxyz', b: [{ c: '••••uiop' }] },
+      Token: '••••3456',
+      max_tokens: 4096,
+      ok: true,
+    });
+    expect(input.password).toEqual(['abcdefgh']);
   });
 });
