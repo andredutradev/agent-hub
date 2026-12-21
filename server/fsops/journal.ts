@@ -16,7 +16,7 @@ export type JournalEntry = { step: StoredStep; undo: StoredStep[]; after: Record
 export type JournalFile = {
   id: string;
   title: string;
-  requests: OpRequest[];
+  requests: StoredRequest[];
   steps: StoredStep[];
   status: JournalStatus;
   startedAt: string;
@@ -34,6 +34,20 @@ export function sanitizeStep(s: Step | StoredStep): StoredStep {
     return { ...rest, contentHash: createHash('sha256').update(content).digest('hex'), length: Buffer.byteLength(content) };
   }
   return s as StoredStep;
+}
+
+export type StoredRequest =
+  | Exclude<OpRequest, { op: 'editFile' | 'editInstructions' }>
+  | (Omit<Extract<OpRequest, { op: 'editFile' }>, 'content'> & { contentHash: string; length: number })
+  | (Omit<Extract<OpRequest, { op: 'editInstructions' }>, 'content'> & { contentHash: string; length: number });
+
+/** Requests carry file content too (editFile, editInstructions): same treatment as steps. */
+export function sanitizeRequest(r: OpRequest): StoredRequest {
+  if ((r.op === 'editFile' || r.op === 'editInstructions') && 'content' in r) {
+    const { content, ...rest } = r;
+    return { ...rest, contentHash: createHash('sha256').update(content).digest('hex'), length: Buffer.byteLength(content) } as StoredRequest;
+  }
+  return r as StoredRequest;
 }
 
 const ID_RE = /^\d{8}-\d{6}-[0-9a-f]{6}$/;
@@ -75,7 +89,7 @@ export class JournalStore {
     const j: JournalFile = {
       id,
       title: plan.title,
-      requests: plan.requests,
+      requests: plan.requests.map(sanitizeRequest),
       steps: plan.steps.map(sanitizeStep),
       status: 'running',
       startedAt: this.ctx.now().toISOString(),

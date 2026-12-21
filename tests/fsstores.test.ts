@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, stat, symlink, lstat, readlink, writeFile, chmod } from 'node:fs/promises';
+import { mkdir, rename, readdir, readFile, stat, symlink, lstat, readlink, writeFile, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { writeFileAtomic } from '../server/fsops/atomic.js';
@@ -118,7 +118,91 @@ describe('TrashStore', () => {
   });
 });
 
+describe('TrashStore safety', () => {
+  const exdev = () => Object.assign(new Error('x'), { code: 'EXDEV' });
+  it('put on cross-volume throws CROSS_VOLUME, leaves source intact and no entry', async () => {
+    const { home, ctx } = await setup({ '~/s/dir/SKILL.md': 'a' });
+    const t = new TrashStore(ctx, { rename: async () => { throw exdev(); } });
+    await expect(t.put([join(home, 's/dir')], 'rm')).rejects.toMatchObject({ code: 'CROSS_VOLUME', message: 'Item em outro volume; mova manualmente' });
+    expect(await readFile(join(home, 's/dir/SKILL.md'), 'utf8')).toBe('a');
+    expect(await readdir(join(ctx.hubDir, 'trash'))).toEqual([]);
+  });
+  it('restore on cross-volume throws CROSS_VOLUME and keeps the item in trash', async () => {
+    const { home, ctx } = await setup({ '~/s/dir/SKILL.md': 'a' });
+    const { entryId } = await new TrashStore(ctx).put([join(home, 's/dir')], 'rm');
+    const t = new TrashStore(ctx, { rename: async () => { throw exdev(); } });
+    await expect(t.restore(entryId)).rejects.toMatchObject({ code: 'CROSS_VOLUME' });
+    expect((await new TrashStore(ctx).list()).length).toBe(1);
+    await expect(lstat(join(home, 's/dir'))).rejects.toThrow();
+  });
+  it('restore refuses when a destination appears just before its rename and undoes earlier moves', async () => {
+    const { home, ctx } = await setup({ '~/s/a': 'a', '~/s/b': 'b' });
+    const { entryId } = await new TrashStore(ctx).put([join(home, 's/a'), join(home, 's/b')], 'rm');
+    let calls = 0;
+    const t = new TrashStore(ctx, {
+      rename: async (f, to) => {
+        await rename(f, to);
+        if (++calls === 1) await writeFile(join(home, 's/b'), 'novo');
+      },
+    });
+    await expect(t.restore(entryId)).rejects.toThrow(/já existe/);
+    expect(await readFile(join(home, 's/b'), 'utf8')).toBe('novo');
+    await expect(lstat(join(home, 's/a'))).rejects.toThrow();
+    expect((await new TrashStore(ctx).list())[0].items.length).toBe(2);
+  });
+  it('empty refuses when the trash dir is a symlink and deletes nothing', async () => {
+    const { home, ctx } = await setup({ '~/victim/20261221-153005-x/manifest.json': '{}', '~/victim/keep': 'k' });
+    await mkdir(ctx.hubDir, { recursive: true });
+    await symlink(join(home, 'victim'), join(ctx.hubDir, 'trash'));
+    await expect(new TrashStore(ctx).empty('esvaziar')).rejects.toThrow();
+    expect(await readFile(join(home, 'victim/keep'), 'utf8')).toBe('k');
+    expect(await readFile(join(home, 'victim/20261221-153005-x/manifest.json'), 'utf8')).toBe('{}');
+  });
+  it('empty unlinks symlink children, skips non-entries, never touches link targets', async () => {
+    const { home, ctx } = await setup({ '~/out/f': 'f', '~/a': 'a' });
+    const t = new TrashStore(ctx);
+    await t.put([join(home, 'a')], 'x');
+    await symlink(join(home, 'out'), join(ctx.hubDir, 'trash', '20261221-153005-evil'));
+    await writeFile(join(ctx.hubDir, 'trash', '.DS_Store'), 'ds');
+    expect(await t.empty('esvaziar')).toBe(2);
+    expect(await readFile(join(home, 'out/f'), 'utf8')).toBe('f');
+    expect(await readdir(join(ctx.hubDir, 'trash'))).toEqual(['.DS_Store']);
+  });
+  it('rollback failure leaves a manifest listing the orphaned item', async () => {
+    const { home, ctx } = await setup({ '~/s/a': 'a', '~/s/b': 'b' });
+    let calls = 0;
+    const t = new TrashStore(ctx, {
+      rename: async (f, to) => {
+        calls++;
+        if (calls === 1) return rename(f, to);
+        if (calls === 2) throw exdev();
+        throw Object.assign(new Error('io'), { code: 'EIO' });
+      },
+    });
+    await expect(t.put([join(home, 's/a'), join(home, 's/b')], 'rm')).rejects.toThrow(/falha ao desfazer.*s\/a/);
+    const [entry] = await new TrashStore(ctx).list();
+    expect(entry.items.map((i) => i.from)).toEqual([join(home, 's/a')]);
+    expect(entry.status).toBe('partial');
+    expect(await readFile(entry.items[0].to, 'utf8')).toBe('a');
+    expect(await readFile(join(home, 's/b'), 'utf8')).toBe('b');
+  });
+});
+
 describe('JournalStore', () => {
+  it('journal json never contains request content (editFile/editInstructions)', async () => {
+    const { ctx } = await setup();
+    const j = new JournalStore(ctx);
+    const id = await j.begin({
+      ...plan([]),
+      requests: [
+        { op: 'editFile', copyId: 'c', relPath: 'SKILL.md', content: 'SEGREDO123', baseHash: 'h' },
+        { op: 'editInstructions', content: 'SEGREDO123 two', baseHash: 'h' },
+      ],
+    });
+    const raw = await readFile(join(ctx.hubDir, 'journal', `${id}.json`), 'utf8');
+    expect(raw).not.toContain('SEGREDO123');
+    expect((await j.get(id)).requests[0]).toMatchObject({ op: 'editFile', contentHash: expect.any(String), length: 10 });
+  });
   const when = () => new Date(2026, 11, 21, 15, 30, 5);
   it('journal json never contains file content', async () => {
     const { home, ctx } = await setup({ '~/f.txt': 'SEGREDO123 antigo' });
