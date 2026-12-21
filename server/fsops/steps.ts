@@ -13,11 +13,14 @@ export type ExecCode = 'STALE' | 'BUSY' | 'NOT_A_LINK' | 'UNDO_DIVERGED' | 'EXIS
 export class ExecError extends Error {
   readonly code: ExecCode;
   readonly paths?: string[];
-  constructor(code: ExecCode, message: string, o: { paths?: string[]; cause?: unknown } = {}) {
+  /** Paths a failed step changed and could not put back (the rollback is incomplete). */
+  readonly leftover?: string[];
+  constructor(code: ExecCode, message: string, o: { paths?: string[]; cause?: unknown; leftover?: string[] } = {}) {
     super(message, o.cause === undefined ? undefined : { cause: o.cause });
     this.name = 'ExecError';
     this.code = code;
     if (o.paths) this.paths = o.paths;
+    if (o.leftover) this.leftover = o.leftover;
   }
 }
 
@@ -48,6 +51,11 @@ async function fp(p: string): Promise<string> {
   if (st.isDirectory()) return `dir:${await hashDir(p)}`;
   if (st.isFile()) return `file:${await hashFile(p)}`;
   return 'other';
+}
+
+/** For `after`, computed once the disk already changed: a failure must not hide the change from rollback. */
+async function fpAfter(p: string): Promise<string> {
+  return fp(p).catch(() => 'unknown');
 }
 
 export async function fingerprint(paths: string[]): Promise<Record<string, string>> {
@@ -96,9 +104,11 @@ export async function validateStep(step: Step, policy: PathPolicy, trash: TrashS
     case 'rmdir':
       await policy.assertWritable(step.path);
       return;
-    case 'writeFile':
-      await policy.assertWritable(step.path, { allowExternal: step.allowExternal });
+    case 'writeFile': {
+      const real = await policy.assertWritable(step.path, { allowExternal: step.allowExternal });
+      if (step.allowExternal) await externalMustExist(real, step.path);
       return;
+    }
     case 'symlink':
     case 'unlink':
       // an earlier step may still move a folder away from the link path: only the location is checked here
@@ -125,6 +135,14 @@ export async function validateStep(step: Step, policy: PathPolicy, trash: TrashS
       return;
     }
   }
+}
+
+/** R13: through allowExternal only an existing regular file may be written, never a new one (no safe undo). */
+async function externalMustExist(real: string, p: string): Promise<void> {
+  if (!(await lst(real))?.isFile())
+    throw new ExecError('STEP_FAILED', `fora das pastas conhecidas só é possível editar um arquivo que já existe: ${p}`, {
+      paths: [p],
+    });
 }
 
 /** Dry-pass check of a path that a link-aware step acts on: link path or writable path. */
@@ -177,7 +195,7 @@ export async function applyStep(
       await parentMustExist(real);
       await mkdir(real);
       const undo: Step = { kind: 'rmdir', path: real };
-      return { undo: [undo], journalUndo: same(undo), after: { [real]: await fp(real) } };
+      return { undo: [undo], journalUndo: same(undo), after: { [real]: await fpAfter(real) } };
     }
     case 'rmdir': {
       const real = await policy.assertWritable(step.path);
@@ -217,7 +235,7 @@ export async function applyStep(
       await mustNotExist(to);
       await renameOrCrossVolume(from, to);
       const undo: Step = { kind: 'move', from: to, to: from };
-      return { undo: [undo], journalUndo: same(undo), after: { [from]: 'absent', [to]: await fp(to) } };
+      return { undo: [undo], journalUndo: same(undo), after: { [from]: 'absent', [to]: await fpAfter(to) } };
     }
     case 'copyDir': {
       const src = await readableSource(policy, step.from);
@@ -230,16 +248,27 @@ export async function applyStep(
         await cp(src, to, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
       } catch (e) {
         // a partial copy goes to the trash, so the disk is as before
-        if (await lst(to)) await deps.trash.put([to], deps.opLabel).catch(() => {});
+        if (await lst(to)) {
+          try {
+            await deps.trash.put([to], deps.opLabel);
+          } catch (ce) {
+            throw new ExecError(
+              'STEP_FAILED',
+              `${(e as Error).message}; cópia parcial não removida (${(ce as Error).message}): ${to}`,
+              { paths: [to], leftover: [to], cause: e },
+            );
+          }
+        }
         throw e;
       }
       const undo: Step = { kind: 'trash', path: to };
-      return { undo: [undo], journalUndo: same(undo), after: { [to]: await fp(to) } };
+      return { undo: [undo], journalUndo: same(undo), after: { [to]: await fpAfter(to) } };
     }
     case 'trash':
       return trashPath(step.path, deps);
     case 'writeFile': {
       const real = await policy.assertWritable(step.path, { allowExternal: step.allowExternal });
+      if (step.allowExternal) await externalMustExist(real, step.path);
       const st = await lst(real);
       if (st && !st.isFile()) throw new ExecError('STEP_FAILED', `não é um arquivo: ${step.path}`, { paths: [step.path] });
       const ext = step.allowExternal ? { allowExternal: true } : {};
@@ -255,8 +284,8 @@ export async function applyStep(
         journalUndo = undo;
       }
       await writeFileAtomic(real, step.content);
-      const after: Record<string, string> = { [real]: await fp(real) };
-      if (step.path !== real) after[step.path] = await fp(step.path);
+      const after: Record<string, string> = { [real]: await fpAfter(real) };
+      if (step.path !== real) after[step.path] = await fpAfter(step.path);
       return { undo: [undo], journalUndo: [journalUndo], after };
     }
     case 'restoreTrash': {
@@ -264,7 +293,7 @@ export async function applyStep(
       const after: Record<string, string> = {};
       const undo: Step[] = [];
       for (const { to } of restored) {
-        after[to] = await fp(to);
+        after[to] = await fpAfter(to);
         undo.push({ kind: 'trash', path: to });
       }
       return { undo, journalUndo: undo as StoredStep[], after };

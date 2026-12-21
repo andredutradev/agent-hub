@@ -75,6 +75,7 @@ export class Executor {
             }
           }
         }
+        if (e instanceof ExecError && e.leftover) failures.push(`passo com falha deixou: ${e.leftover.join(', ')}`);
         const msg = (e as Error)?.message ?? String(e);
         await this.journal
           .finish(
@@ -105,6 +106,8 @@ export class Executor {
         const changedLater = j.entries
           .slice(i + 1)
           .some((later) => Object.keys(later.after).some((l) => l.startsWith(k + sep)));
+        // this step moved/removed/replaced k: what an earlier step left inside it is no longer where it was
+        for (const e of Object.keys(expected)) if (e.startsWith(k + sep)) delete expected[e];
         if (changedLater) delete expected[k];
         else expected[k] = v;
       }

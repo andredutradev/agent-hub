@@ -1,9 +1,11 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { hashDir } from '../server/discovery/hash.js';
 import { JournalStore } from '../server/fsops/journal.js';
+import { TrashStore } from '../server/fsops/trash.js';
+import type { Ctx } from '../server/ctx.js';
 import { ExecError, Executor, fingerprint } from '../server/ops/executor.js';
 import type { Plan, Step } from '../server/ops/types.js';
 import { PolicyError } from '../server/security/paths.js';
@@ -310,5 +312,111 @@ describe('Executor', () => {
         exec.execute(plan([{ kind: 'symlink', link: p('.claude/skills/z'), target: p('.agents/skills/shared-a') }])),
       )) as ExecError,
     ).toMatchObject({ code: 'EXISTS' });
+  });
+
+  // --- review r1 ---
+
+  it('I1: a step whose after-fingerprint fails is still rolled back', async () => {
+    const { p, exec, journal } = await setup();
+    await mkdir(p('.claude/skills/old/locked'));
+    await chmod(p('.claude/skills/old/locked'), 0o000);
+    cleanups.push(async () => {
+      for (const d of ['old', 'old2']) await chmod(p(`.claude/skills/${d}/locked`), 0o755).catch(() => {});
+    });
+    const e = await err(
+      exec.execute(
+        plan([
+          { kind: 'move', from: p('.claude/skills/old'), to: p('.claude/skills/old2') },
+          { kind: 'move', from: p('.claude/skills/mine'), to: p('.codex/skills/cx') },
+        ]),
+      ),
+    );
+    expect((e as ExecError).code).toBe('EXISTS');
+    expect(await exists(p('.claude/skills/old2'))).toBe(false);
+    expect(await readFile(p('.claude/skills/old/SKILL.md'), 'utf8')).toBe('velho\n');
+    expect(await exists(p('.claude/skills/old/locked'))).toBe(true);
+    const [s] = await journal.list();
+    expect(s.status).toBe('rolled-back');
+  });
+
+  it('I2: undo works when a later step moves the parent of an earlier key', async () => {
+    const { home, p, exec } = await setup();
+    const before = await snapshot(home);
+    const res = await exec.execute(
+      plan([
+        { kind: 'writeFile', path: p('.claude/skills/mine/SKILL.md'), content: 'novo\n' },
+        { kind: 'move', from: p('.claude/skills/mine'), to: p('.claude/skills/mine-2') },
+      ]),
+    );
+    const undo = await exec.planUndo(res.journalId);
+    await exec.execute(undo);
+    expect(await snapshot(home)).toEqual(before);
+  });
+
+  it('I2: undo works when a later step trashes the parent of an earlier key', async () => {
+    const { home, p, exec } = await setup();
+    const before = await snapshot(home);
+    const res = await exec.execute(
+      plan([
+        { kind: 'writeFile', path: p('.claude/skills/old/novo.md'), content: 'novo\n' },
+        { kind: 'trash', path: p('.claude/skills/old') },
+      ]),
+    );
+    const undo = await exec.planUndo(res.journalId);
+    await exec.execute(undo);
+    expect(await snapshot(home)).toEqual(before);
+  });
+
+  it('I3 (R13): allowExternal edits an existing external file but never creates one', async () => {
+    const ext = await realpath(await mkdtemp(join(tmpdir(), 'agent-hub-ext-')));
+    cleanups.push(() => rm(ext, { recursive: true, force: true }));
+    await writeFile(join(ext, 'SKILL.md'), 'externa\n');
+    const { p, exec, ctx } = await setup();
+    await symlink(ext, p('.claude/skills/ext'));
+    const e = await err(
+      exec.execute(plan([{ kind: 'writeFile', path: p('.claude/skills/ext/novo.md'), content: 'x', allowExternal: true }])),
+    );
+    expect((e as ExecError).code).toBe('STEP_FAILED');
+    expect(await exists(join(ext, 'novo.md'))).toBe(false);
+    expect(await exists(ctx.hubDir)).toBe(false);
+    const res = await exec.execute(
+      plan([{ kind: 'writeFile', path: p('.claude/skills/ext/SKILL.md'), content: 'editada\n', allowExternal: true }]),
+    );
+    expect(await readFile(join(ext, 'SKILL.md'), 'utf8')).toBe('editada\n');
+    await exec.execute(await exec.planUndo(res.journalId));
+    expect(await readFile(join(ext, 'SKILL.md'), 'utf8')).toBe('externa\n');
+  });
+
+  async function partialCopySetup(trash?: (ctx: Ctx) => TrashStore) {
+    const fh = await setup({ '~/.agents/skills/src/a.txt': 'a', '~/.agents/skills/src/z.txt': 'z' });
+    await chmod(fh.p('.agents/skills/src/z.txt'), 0o000);
+    cleanups.push(() => chmod(fh.p('.agents/skills/src/z.txt'), 0o644));
+    const exec = trash ? new Executor(fh.ctx, { trash: trash(fh.ctx) }) : fh.exec;
+    const e = await err(
+      exec.execute(plan([{ kind: 'copyDir', from: fh.p('.agents/skills/src'), to: fh.p('.codex/skills/copia') }])),
+    );
+    const [s] = await fh.journal.list();
+    return { ...fh, e, s: await fh.journal.get(s.id) };
+  }
+
+  it('I4: a partial copy is trashed and the journal is rolled-back', async () => {
+    const { p, e, s } = await partialCopySetup();
+    expect((e as ExecError).code).toBe('STEP_FAILED');
+    expect(await exists(p('.codex/skills/copia'))).toBe(false);
+    expect(s.status).toBe('rolled-back');
+  });
+
+  it('I4: a partial copy that cannot be trashed marks the journal failed and names the path', async () => {
+    class FailingTrash extends TrashStore {
+      override async put(): Promise<never> {
+        throw new Error('lixeira indisponível');
+      }
+    }
+    const { p, e, s: j } = await partialCopySetup((ctx) => new FailingTrash(ctx));
+    expect((e as ExecError).code).toBe('STEP_FAILED');
+    expect((e as ExecError).leftover).toEqual([p('.codex/skills/copia')]);
+    expect(await exists(p('.codex/skills/copia'))).toBe(true);
+    expect(j.status).toBe('failed');
+    expect(j.error).toContain(p('.codex/skills/copia'));
   });
 });
