@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { sep } from 'node:path';
+import { homedir } from 'node:os';
+import { resolve, sep } from 'node:path';
 import type { Ctx } from '../ctx.js';
 import { JournalStore, type StoredStep } from '../fsops/journal.js';
 import {
@@ -32,6 +33,10 @@ function passThrough(e: unknown): unknown {
   return new ExecError('STEP_FAILED', (e as Error)?.message ?? String(e), { cause: e });
 }
 
+const refuseOtherHome: Runner = async () => {
+  throw new Error('codex só é consultado quando a home é a real');
+};
+
 export type ExecResult = { journalId: string; status: 'done'; verify?: Record<string, VerifyResult> };
 
 export class Executor {
@@ -54,7 +59,10 @@ export class Executor {
     this.trash = deps.trash ?? new TrashStore(ctx);
     this.journal = deps.journal ?? new JournalStore(ctx);
     this.policy = deps.policy ?? (() => new PathPolicy(ctx));
-    this.verifyRunner = deps.verifyRunner ?? defaultRunner;
+    // R18: the real codex reads the real ~/.codex; on any other home (tests, AGENT_HUB_HOME) it would answer
+    // about the wrong files, so without an injected runner verification is 'unavailable' there.
+    this.verifyRunner =
+      deps.verifyRunner ?? (resolve(ctx.home) === resolve(homedir()) ? defaultRunner : refuseOtherHome);
     this.codexBins = deps.codexBins;
   }
 

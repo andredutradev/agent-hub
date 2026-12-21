@@ -57,7 +57,7 @@ async function lockNames(ctx: Ctx): Promise<Set<string>> {
   return new Set();
 }
 
-async function instructionsInfo(ctx: Ctx): Promise<InstructionsInfo> {
+export async function instructionsInfo(ctx: Ctx): Promise<InstructionsInfo> {
   const path = ctx.config.shared.instructions;
   const realPath = await realOrNull(path);
   let hash: string | null = null;

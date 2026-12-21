@@ -1,0 +1,489 @@
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer, type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { FastifyInstance, InjectOptions } from 'fastify';
+import { afterEach, describe, expect, it } from 'vitest';
+import { buildApp, startServer } from '../server/app.js';
+import { buildInventory } from '../server/discovery/inventory.js';
+import { makeFakeHome } from './helpers/fakeHome.js';
+
+const TOKEN = 'a'.repeat(43);
+const PORT = 4317;
+const HOST = `127.0.0.1:${PORT}`;
+const SECRET = 'sk-live-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456';
+const md = (n: string) => `---\nname: ${n}\ndescription: d\n---\n`;
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+
+/** Never runs the real codex binary. */
+const noCodex = async (): Promise<string> => {
+  throw new Error('codex not run in tests');
+};
+
+const cleanups: Array<() => Promise<unknown>> = [];
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!();
+});
+
+async function setup(opts: { distDir?: string; port?: number; watch?: boolean; planTtlMs?: number } = {}) {
+  const fh = await makeFakeHome({
+    '~/.agents/skills/neumorphism/SKILL.md': md('neumorphism'),
+    '~/.agents/skills/neumorphism/notes/a.txt': 'nota',
+    '~/.agents/AGENTS.md': 'instrucoes compartilhadas\n',
+    '~/.claude/skills/graphify/SKILL.md': md('graphify'),
+    '~/.claude/settings.json': JSON.stringify({ env: { API_KEY: SECRET } }, null, 2) + '\n',
+    '~/.claude.json': JSON.stringify({ mcpServers: { gh: { command: 'npx', args: ['srv', `--api-key=${SECRET}`] } } }),
+    '~/.codex/skills/own/SKILL.md': md('own'),
+    '~/.codex/config.toml': `[mcp_servers.x]\ncommand = "x"\nenv = { TOKEN = "${SECRET}" }\n`,
+    '~/outside/secret.txt': 'conteudo-de-fora-xyz',
+  });
+  cleanups.push(fh.cleanup);
+  const app = await buildApp({
+    ctx: fh.ctx,
+    token: TOKEN,
+    port: opts.port ?? PORT,
+    verifyRunner: noCodex,
+    distDir: opts.distDir ?? join(fh.home, 'no-dist'),
+    watch: opts.watch ?? false,
+    planTtlMs: opts.planTtlMs,
+  });
+  cleanups.push(() => app.close());
+  const p = (rel: string) => join(fh.home, rel);
+  return { ...fh, app, p };
+}
+
+/** A request that passes the guard unless the test overrides a header. */
+function req(app: FastifyInstance, o: InjectOptions & { headers?: Record<string, string | undefined> }) {
+  const headers: Record<string, string> = { host: HOST, 'x-agent-hub-token': TOKEN };
+  for (const [k, v] of Object.entries(o.headers ?? {})) {
+    if (v === undefined) delete headers[k];
+    else headers[k] = v;
+  }
+  return app.inject({ ...o, headers });
+}
+
+const post = (app: FastifyInstance, url: string, body: unknown, headers: Record<string, string | undefined> = {}) =>
+  req(app, { method: 'POST', url, payload: JSON.stringify(body), headers: { 'content-type': 'application/json', ...headers } });
+
+async function copyId(ctx: Parameters<typeof buildInventory>[0], name: string, owner: string) {
+  const inv = await buildInventory(ctx);
+  return inv.skills.find((s) => s.name === name)!.copies.find((c) => c.root.owner === owner)!.id;
+}
+
+describe('guard', () => {
+  it('401 without token', async () => {
+    const { app } = await setup();
+    const r = await req(app, { url: '/api/inventory', headers: { 'x-agent-hub-token': undefined } });
+    expect(r.statusCode).toBe(401);
+    expect(r.json().error).toBe('UNAUTHORIZED');
+  });
+
+  it('401 with wrong token of same length', async () => {
+    const { app } = await setup();
+    const r = await req(app, { url: '/api/inventory', headers: { 'x-agent-hub-token': 'b'.repeat(43) } });
+    expect(r.statusCode).toBe(401);
+  });
+
+  it('401 with token of different length', async () => {
+    const { app } = await setup();
+    const r = await req(app, { url: '/api/inventory', headers: { 'x-agent-hub-token': 'a' } });
+    expect(r.statusCode).toBe(401);
+  });
+
+  it('403 Host evil.com:4317', async () => {
+    const { app } = await setup();
+    const r = await req(app, { url: '/api/inventory', headers: { host: 'evil.com:4317' } });
+    expect(r.statusCode).toBe(403);
+    const s = await req(app, { url: '/', headers: { host: 'evil.com:4317' } });
+    expect(s.statusCode).toBe(403);
+    const ping = await req(app, { url: '/api/ping', headers: { host: 'evil.com:4317' } });
+    expect(ping.statusCode).toBe(403);
+  });
+
+  it('403 Host on another port, 200 on localhost:<port>', async () => {
+    const { app } = await setup();
+    expect((await req(app, { url: '/api/health', headers: { host: '127.0.0.1:9999' } })).statusCode).toBe(403);
+    expect((await req(app, { url: '/api/health', headers: { host: `localhost:${PORT}` } })).statusCode).toBe(200);
+  });
+
+  it('403 Origin http://evil.com on POST', async () => {
+    const { app } = await setup();
+    const r = await post(app, '/api/plan', { requests: [{ op: 'activate', skill: 'neumorphism', agent: 'claude' }] }, { origin: 'http://evil.com' });
+    expect(r.statusCode).toBe(403);
+  });
+
+  it('403 Origin http://evil.com on GET too; allowed origin passes', async () => {
+    const { app } = await setup();
+    expect((await req(app, { url: '/api/health', headers: { origin: 'http://evil.com' } })).statusCode).toBe(403);
+    expect((await req(app, { url: '/api/health', headers: { origin: `http://localhost:${PORT}` } })).statusCode).toBe(200);
+  });
+
+  it('403 Sec-Fetch-Site cross-site / same-site on /api; POST without Origin needs same-origin or no Sec-Fetch-Site', async () => {
+    const { app } = await setup();
+    expect((await req(app, { url: '/api/health', headers: { 'sec-fetch-site': 'cross-site' } })).statusCode).toBe(403);
+    expect((await req(app, { url: '/api/health', headers: { 'sec-fetch-site': 'same-site' } })).statusCode).toBe(403);
+    const body = { requests: [{ op: 'activate', skill: 'neumorphism', agent: 'claude' }] };
+    expect((await post(app, '/api/plan', body, { 'sec-fetch-site': 'none' })).statusCode).toBe(403);
+    expect((await post(app, '/api/plan', body, { 'sec-fetch-site': 'same-origin' })).statusCode).toBe(200);
+    expect((await post(app, '/api/plan', body)).statusCode).toBe(200);
+  });
+
+  it('415 POST text/plain', async () => {
+    const { app } = await setup();
+    const r = await req(app, { method: 'POST', url: '/api/plan', payload: '{}', headers: { 'content-type': 'text/plain' } });
+    expect(r.statusCode).toBe(415);
+    const none = await req(app, { method: 'POST', url: '/api/trash/empty', payload: '' });
+    expect(none.statusCode).toBe(415);
+  });
+
+  it('no Access-Control-Allow-Origin header ever', async () => {
+    const { app } = await setup();
+    const rs = [
+      await req(app, { url: '/api/inventory', headers: { origin: `http://127.0.0.1:${PORT}` } }),
+      await req(app, { method: 'OPTIONS', url: '/api/plan', headers: { origin: 'http://evil.com', 'access-control-request-method': 'POST' } }),
+      await req(app, { method: 'OPTIONS', url: '/api/plan', headers: { origin: `http://127.0.0.1:${PORT}`, 'access-control-request-method': 'POST' } }),
+      await req(app, { url: '/' }),
+      await req(app, { url: '/api/nope' }),
+    ];
+    for (const r of rs) {
+      expect(r.headers['access-control-allow-origin']).toBeUndefined();
+      expect(r.headers['access-control-allow-credentials']).toBeUndefined();
+    }
+  });
+
+  it('CSP, X-Frame-Options DENY, Referrer-Policy no-referrer present on / and /api', async () => {
+    const { app } = await setup();
+    const csp =
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+    for (const url of ['/', '/api/inventory', '/api/ping']) {
+      const r = await req(app, { url });
+      expect(r.statusCode).toBe(200);
+      expect(r.headers['content-security-policy']).toBe(csp);
+      expect(r.headers['x-frame-options']).toBe('DENY');
+      expect(r.headers['referrer-policy']).toBe('no-referrer');
+      expect(r.headers['x-content-type-options']).toBe('nosniff');
+    }
+    expect((await req(app, { url: '/api/inventory' })).headers['cache-control']).toBe('no-store');
+    // error responses carry them too
+    const denied = await req(app, { url: '/api/inventory', headers: { host: 'evil.com' } });
+    expect(denied.headers['content-security-policy']).toBe(csp);
+    expect(denied.headers['cache-control']).toBe('no-store');
+  });
+
+  it('GET /api/ping needs no token and returns only {app}', async () => {
+    const { app } = await setup();
+    const r = await req(app, { url: '/api/ping', headers: { 'x-agent-hub-token': undefined } });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({ app: 'agent-hub' });
+  });
+
+  it('static / needs no token; without dist shows the build hint', async () => {
+    const { app } = await setup();
+    const r = await req(app, { url: '/', headers: { 'x-agent-hub-token': undefined } });
+    expect(r.statusCode).toBe(200);
+    expect(r.headers['content-type']).toMatch(/text\/html/);
+    expect(r.body).toContain('npm run build');
+  });
+
+  it('serves dist/ when it exists', async () => {
+    const dist = await mkdtemp(join(tmpdir(), 'agent-hub-dist-'));
+    cleanups.push(() => rm(dist, { recursive: true, force: true }));
+    await writeFile(join(dist, 'index.html'), '<!doctype html><title>hub</title>');
+    await mkdir(join(dist, 'assets'));
+    await writeFile(join(dist, 'assets', 'app.js'), 'console.log(1)');
+    const { app } = await setup({ distDir: dist });
+    const r = await req(app, { url: '/', headers: { 'x-agent-hub-token': undefined } });
+    expect(r.statusCode).toBe(200);
+    expect(r.body).toContain('<title>hub</title>');
+    const js = await req(app, { url: '/assets/app.js', headers: { 'x-agent-hub-token': undefined } });
+    expect(js.statusCode).toBe(200);
+    expect(js.headers['x-frame-options']).toBe('DENY');
+  });
+});
+
+describe('validation and errors', () => {
+  it('400 on unknown op, extra properties, oversized strings, too many requests', async () => {
+    const { app } = await setup();
+    const bad = [
+      { requests: [{ op: 'nuke' }] },
+      { requests: [{ op: 'activate', skill: 'neumorphism', agent: 'claude', extra: 1 }] },
+      { requests: [{ op: 'activate', skill: 'x'.repeat(10_000), agent: 'claude' }] },
+      { requests: Array.from({ length: 201 }, () => ({ op: 'activate', skill: 'neumorphism', agent: 'claude' })) },
+      { requests: [], other: true },
+      { requests: [{ op: 'editInstructions', content: 'x'.repeat(1_000_001), baseHash: 'a' }] },
+    ];
+    for (const b of bad) {
+      const r = await post(app, '/api/plan', b);
+      expect(r.statusCode, JSON.stringify(b).slice(0, 80)).toBe(400);
+      expect(r.json().error).toBe('INVALID_INPUT');
+    }
+  });
+
+  it('400 InvalidName on create with a bad name', async () => {
+    const { app } = await setup();
+    const r = await post(app, '/api/plan', { requests: [{ op: 'create', name: 'Bad Name', owner: 'shared', description: 'd' }] });
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error).toBe('INVALID_NAME');
+  });
+
+  it('422 PlanError with its code', async () => {
+    const { app } = await setup();
+    const r = await post(app, '/api/plan', { requests: [{ op: 'create', name: 'neumorphism', owner: 'shared', description: 'd' }] });
+    expect(r.statusCode).toBe(422);
+    expect(r.json()).toMatchObject({ error: 'NAME_TAKEN' });
+    expect(typeof r.json().message).toBe('string');
+  });
+
+  it('422 with pt-BR message when config.toml is invalid', async () => {
+    const { app, p } = await setup();
+    await writeFile(p('.codex/config.toml'), '[[[ broken');
+    const r = await post(app, '/api/plan', { requests: [{ op: 'deactivate', skill: 'own', agent: 'codex' }] });
+    expect(r.statusCode).toBe(422);
+    expect(r.json().error).toBe('TOML_INVALID');
+    expect(r.json().message).toMatch(/^config\.toml inválido/);
+  });
+
+  it('unknown api route → 404 json', async () => {
+    const { app } = await setup();
+    const r = await req(app, { url: '/api/nope' });
+    expect(r.statusCode).toBe(404);
+    expect(r.json().error).toBe('NOT_FOUND');
+  });
+});
+
+describe('routes', () => {
+  it('plan→execute activates a skill end-to-end on fake home', async () => {
+    const { app, p } = await setup();
+    const plan = await post(app, '/api/plan', { requests: [{ op: 'activate', skill: 'neumorphism', agent: 'claude' }] });
+    expect(plan.statusCode).toBe(200);
+    const { id, steps } = plan.json();
+    expect(steps).toEqual([{ kind: 'symlink', link: p('.claude/skills/neumorphism'), target: p('.agents/skills/neumorphism') }]);
+    const ex = await post(app, '/api/execute', { planId: id });
+    expect(ex.statusCode).toBe(200);
+    expect(ex.json()).toMatchObject({ status: 'done' });
+    expect((await lstat(p('.claude/skills/neumorphism'))).isSymbolicLink()).toBe(true);
+    expect(await readlink(p('.claude/skills/neumorphism'))).toBe(p('.agents/skills/neumorphism'));
+
+    const journal = await req(app, { url: '/api/journal' });
+    expect(journal.json()).toHaveLength(1);
+    const jid = ex.json().journalId;
+    expect((await req(app, { url: `/api/journal/${jid}` })).json().status).toBe('done');
+
+    // a plan runs once
+    expect((await post(app, '/api/execute', { planId: id })).statusCode).toBe(404);
+
+    // undo
+    const undo = await post(app, `/api/journal/${jid}/undo-plan`, {});
+    expect(undo.statusCode).toBe(200);
+    expect((await post(app, '/api/execute', { planId: undo.json().id })).statusCode).toBe(200);
+    await expect(lstat(p('.claude/skills/neumorphism'))).rejects.toThrow();
+  });
+
+  it('execute unknown planId → 404', async () => {
+    const { app } = await setup();
+    const r = await post(app, '/api/execute', { planId: '00000000-0000-0000-0000-000000000000' });
+    expect(r.statusCode).toBe(404);
+    expect(r.json().error).toBe('PLAN_NOT_FOUND');
+  });
+
+  it('expired plan → 404', async () => {
+    const { app } = await setup({ planTtlMs: 1 });
+    const plan = await post(app, '/api/plan', { requests: [{ op: 'activate', skill: 'neumorphism', agent: 'claude' }] });
+    await new Promise((r) => setTimeout(r, 10));
+    expect((await post(app, '/api/execute', { planId: plan.json().id })).statusCode).toBe(404);
+  });
+
+  it('STALE → 409 after external change between plan and execute', async () => {
+    const { app, p } = await setup();
+    const plan = await post(app, '/api/plan', { requests: [{ op: 'activate', skill: 'neumorphism', agent: 'claude' }] });
+    await mkdir(p('.claude/skills/neumorphism'));
+    const r = await post(app, '/api/execute', { planId: plan.json().id });
+    expect(r.statusCode).toBe(409);
+    expect(r.json().error).toBe('STALE');
+  });
+
+  it('journal unknown id → 404, malformed id → 400', async () => {
+    const { app } = await setup();
+    expect((await req(app, { url: '/api/journal/20261221-120000-abcdef' })).statusCode).toBe(404);
+    expect((await req(app, { url: '/api/journal/..%2F..%2Fetc' })).statusCode).toBe(400);
+  });
+
+  it('inventory masks secrets present in mcp command', async () => {
+    const { app } = await setup();
+    const r = await req(app, { url: '/api/inventory' });
+    expect(r.statusCode).toBe(200);
+    expect(r.body).not.toContain(SECRET);
+    const inv = r.json();
+    expect(inv.mcp.find((m: { name: string }) => m.name === 'gh').command).toContain('••••');
+    expect(inv.skills.map((s: { name: string }) => s.name)).toContain('neumorphism');
+  });
+
+  it('health lists issues', async () => {
+    const { app } = await setup();
+    const r = await req(app, { url: '/api/health' });
+    expect(r.statusCode).toBe(200);
+    expect(Array.isArray(r.json())).toBe(true);
+    expect(r.body).not.toContain(SECRET);
+  });
+
+  it('skill files and file content (hash matches editFile baseHash)', async () => {
+    const { app, ctx } = await setup();
+    const id = await copyId(ctx, 'neumorphism', 'shared');
+    const files = await req(app, { url: `/api/skills/${id}/files` });
+    expect(files.statusCode).toBe(200);
+    expect(files.json()).toEqual([
+      { relPath: 'SKILL.md', size: md('neumorphism').length },
+      { relPath: 'notes/a.txt', size: 4 },
+    ]);
+    const f = await req(app, { url: `/api/skills/${id}/file?rel=SKILL.md` });
+    expect(f.json()).toEqual({ content: md('neumorphism'), hash: sha256(md('neumorphism')) });
+
+    // the hash is the baseHash editFile expects
+    const plan = await post(app, '/api/plan', {
+      requests: [{ op: 'editFile', copyId: id, relPath: 'SKILL.md', content: md('neumorphism') + 'x\n', baseHash: f.json().hash }],
+    });
+    expect(plan.statusCode).toBe(200);
+  });
+
+  it('file: traversal → 400, link out of the copy → 400, missing → 404, unknown copy → 404', async () => {
+    const { app, ctx, p } = await setup();
+    await symlink(p('outside/secret.txt'), p('.agents/skills/neumorphism/escape.txt'));
+    const id = await copyId(ctx, 'neumorphism', 'shared');
+    expect((await req(app, { url: `/api/skills/${id}/file?rel=../../../outside/secret.txt` })).statusCode).toBe(400);
+    expect((await req(app, { url: `/api/skills/${id}/file?rel=${encodeURIComponent(p('outside/secret.txt'))}` })).statusCode).toBe(400);
+    const esc = await req(app, { url: `/api/skills/${id}/file?rel=escape.txt` });
+    expect(esc.statusCode).toBe(400);
+    expect(esc.body).not.toContain('conteudo-de-fora-xyz');
+    expect((await req(app, { url: `/api/skills/${id}/file?rel=nope.md` })).statusCode).toBe(404);
+    expect((await req(app, { url: `/api/skills/abcdefabcdef/file?rel=SKILL.md` })).statusCode).toBe(404);
+    // the listing does not follow the escaping link
+    const files = await req(app, { url: `/api/skills/${id}/files` });
+    expect(files.json().map((f: { relPath: string }) => f.relPath)).not.toContain('escape.txt');
+  });
+
+  it('file: content over 1 MB is refused', async () => {
+    const { app, ctx, p } = await setup();
+    await writeFile(p('.agents/skills/neumorphism/big.txt'), 'x'.repeat(1024 * 1024 + 1));
+    const id = await copyId(ctx, 'neumorphism', 'shared');
+    const r = await req(app, { url: `/api/skills/${id}/file?rel=big.txt` });
+    expect(r.statusCode).toBe(422);
+    expect(r.json().error).toBe('TOO_LARGE');
+  });
+
+  it('file named settings.json / config.toml inside a skill is masked', async () => {
+    const { app, ctx, p } = await setup();
+    await writeFile(p('.agents/skills/neumorphism/settings.json'), JSON.stringify({ apiKey: SECRET }));
+    const id = await copyId(ctx, 'neumorphism', 'shared');
+    const r = await req(app, { url: `/api/skills/${id}/file?rel=settings.json` });
+    expect(r.statusCode).toBe(200);
+    expect(r.body).not.toContain(SECRET);
+  });
+
+  it('diff returns both sides', async () => {
+    const { app, ctx } = await setup();
+    const a = await copyId(ctx, 'neumorphism', 'shared');
+    const b = await copyId(ctx, 'graphify', 'claude');
+    const r = await req(app, { url: `/api/diff?a=${a}&b=${b}&rel=SKILL.md` });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({ a: md('neumorphism'), b: md('graphify') });
+  });
+
+  it('instructions returns content, hash and info', async () => {
+    const { app } = await setup();
+    const r = await req(app, { url: '/api/instructions' });
+    expect(r.statusCode).toBe(200);
+    const j = r.json();
+    expect(j.content).toBe('instrucoes compartilhadas\n');
+    expect(j.hash).toBe(sha256('instrucoes compartilhadas\n'));
+    expect(j.info.path).toMatch(/AGENTS\.md$/);
+  });
+
+  it('config files are read-only and masked', async () => {
+    const { app } = await setup();
+    for (const which of ['claude-settings', 'codex-config']) {
+      const r = await req(app, { url: `/api/config/${which}` });
+      expect(r.statusCode).toBe(200);
+      expect(r.body).not.toContain(SECRET);
+      expect(r.json().content).toContain('••••');
+    }
+    expect((await req(app, { url: '/api/config/other' })).statusCode).toBe(400);
+    expect((await req(app, { method: 'PUT', url: '/api/config/claude-settings', payload: '{}', headers: { 'content-type': 'application/json' } })).statusCode).toBe(404);
+  });
+
+  it('plan preview masks secrets in config file contents', async () => {
+    const { app, p } = await setup();
+    const r = await post(app, '/api/plan', { requests: [{ op: 'deactivate', skill: 'own', agent: 'codex' }] });
+    expect(r.statusCode).toBe(200);
+    const step = r.json().steps[0];
+    expect(step).toMatchObject({ kind: 'writeFile', path: p('.codex/config.toml') });
+    expect(step.content).toContain('[[skills.config]]');
+    expect(r.body).not.toContain(SECRET);
+    // the stored plan keeps the real text: executing writes the secret back untouched
+    expect((await post(app, '/api/execute', { planId: r.json().id })).statusCode).toBe(200);
+    expect(await readFile(p('.codex/config.toml'), 'utf8')).toContain(SECRET);
+  });
+
+  it('trash list and empty (needs the literal confirmation)', async () => {
+    const { app } = await setup();
+    expect((await req(app, { url: '/api/trash' })).json()).toEqual([]);
+    const bad = await post(app, '/api/trash/empty', { confirm: 'sim' });
+    expect(bad.statusCode).toBe(400);
+    const ok = await post(app, '/api/trash/empty', { confirm: 'esvaziar' });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ removed: 0 });
+  });
+});
+
+async function freePort(): Promise<number> {
+  const s = createServer();
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
+  const port = (s.address() as AddressInfo).port;
+  await new Promise<void>((r) => s.close(() => r()));
+  return port;
+}
+
+describe('network', () => {
+  it('listens only on 127.0.0.1', async () => {
+    const { app } = await setup({ port: 0 });
+    await startServer(app, 0);
+    const addr = app.server.address() as AddressInfo;
+    expect(addr.address).toBe('127.0.0.1');
+  });
+
+  it('events stream: needs token, sends inventory-changed after a change', async () => {
+    const port = await freePort();
+    const { app, p } = await setup({ port, watch: true });
+    await startServer(app, port);
+    const base = `http://127.0.0.1:${port}`;
+    expect((await fetch(`${base}/api/events`)).status).toBe(401);
+
+    const ac = new AbortController();
+    cleanups.push(async () => ac.abort());
+    const res = await fetch(`${base}/api/events`, { headers: { 'x-agent-hub-token': TOKEN }, signal: ac.signal });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toMatch(/^text\/event-stream/);
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(res.headers.get('access-control-allow-origin')).toBeNull();
+    const reader = res.body!.getReader();
+    const dec = new TextDecoder();
+    let text = '';
+    const got = (async () => {
+      while (!text.includes('event: inventory-changed')) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += dec.decode(value);
+      }
+    })();
+    // the watcher needs a moment to be ready; keep touching until the event arrives
+    const deadline = Date.now() + 8000;
+    let n = 0;
+    while (!text.includes('event: inventory-changed') && Date.now() < deadline) {
+      await writeFile(p(`.agents/skills/neumorphism/touch-${n++}.md`), 'x');
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    expect(text).toContain('event: inventory-changed');
+    ac.abort();
+    await got.catch(() => {});
+  }, 15000);
+});

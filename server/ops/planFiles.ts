@@ -157,18 +157,28 @@ function assertBase(bytes: Buffer, baseHash: string, what: string): void {
   if (sha256(bytes) !== baseHash) throw new PlanError('STALE', `${what} mudou desde que foi aberto; recarregue`);
 }
 
+/**
+ * Resolves `relPath` inside a skill copy (shared by editFile and the read routes): a clean relative path whose
+ * real location stays inside the copy's real folder — a link inside the skill never leads out of it.
+ */
+export async function resolveSkillFile(copy: SkillCopy, relPath: unknown): Promise<{ rel: string; real: string; realDir: string }> {
+  if (copy.realPath === null) throw new PlanError('NOT_FOUND', `${copy.name}: o link está quebrado`);
+  const rel = cleanRel(relPath);
+  const realDir = await realpath(copy.realPath);
+  const real = await realpath(join(copy.realPath, rel)).catch(() => null);
+  if (real === null) throw new PlanError('NOT_FOUND', `arquivo não encontrado: ${rel}`);
+  if (!insideDir(realDir, real)) throw new PlanError('INVALID_INPUT', `o arquivo fica fora da skill: ${rel}`);
+  return { rel, real, realDir };
+}
+
 export async function planEditFile(req: Req<'editFile'>, inv: Inventory, ctx: Ctx, st: PlanState): Promise<PlanPart> {
   const { skill, copy } = findCopy(inv, req.copyId);
   assertWritableCopy(ctx, copy, skill.name);
   if (copy.realPath === null) throw new PlanError('NOT_FOUND', `${skill.name}: o link está quebrado`);
   if (typeof req.content !== 'string') throw new PlanError('INVALID_INPUT', 'conteúdo inválido');
-  const rel = cleanRel(req.relPath);
 
   // the file must really be inside the skill folder (a link inside it may lead elsewhere)
-  const realDir = await realpath(copy.realPath);
-  const real = await realpath(join(copy.realPath, rel)).catch(() => null);
-  if (real === null) throw new PlanError('NOT_FOUND', `arquivo não encontrado: ${rel}`);
-  if (!insideDir(realDir, real)) throw new PlanError('INVALID_INPUT', `o arquivo fica fora da skill: ${rel}`);
+  const { rel, real } = await resolveSkillFile(copy, req.relPath);
   if (new PathPolicy(ctx).isReadOnly(real)) throw new PlanError('READ_ONLY', `${skill.name} está numa pasta somente leitura`);
   if (copy.external && !req.confirmExternal) {
     throw new PlanError('EXTERNAL_NEEDS_CONFIRM', `${skill.name} fica fora das pastas conhecidas (${copy.realPath}); confirme para editar`);

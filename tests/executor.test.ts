@@ -420,3 +420,31 @@ describe('Executor', () => {
     expect(j.error).toContain(p('.codex/skills/copia'));
   });
 });
+
+describe('R18: no real codex run on a fake home', () => {
+  it('without an injected verifyRunner, verify is unavailable and the codex binary never runs', async () => {
+    const fh = await makeFakeHome({ '~/.agents/AGENTS.md': 'x' });
+    cleanups.push(fh.cleanup);
+    // a fake "codex" that would report ok (prints nothing, expectVisible false) and leaves a marker
+    const marker = join(fh.home, 'ran');
+    const bin = join(fh.home, 'fake-codex');
+    await writeFile(bin, `#!/bin/sh\ntouch '${marker}'\n`);
+    await chmod(bin, 0o755);
+    const plan: Plan = {
+      id: 'p',
+      title: 't',
+      requests: [],
+      steps: [],
+      warnings: [],
+      fingerprint: {},
+      codexVerify: [{ skillMd: '/x/SKILL.md', expectVisible: false }],
+    };
+    const res = await new Executor(fh.ctx, { codexBins: [bin] }).execute(plan);
+    expect(res.verify).toEqual({ '/x/SKILL.md': 'unavailable' });
+    await expect(lstat(marker)).rejects.toThrow();
+
+    // with an injected runner the same binary path is used normally
+    const ok = await new Executor(fh.ctx, { codexBins: [bin], verifyRunner: async () => '' }).execute(plan);
+    expect(ok.verify).toEqual({ '/x/SKILL.md': 'ok' });
+  });
+});
