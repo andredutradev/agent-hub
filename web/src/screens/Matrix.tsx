@@ -1,4 +1,4 @@
-import { ChevronRight, Lock, RotateCcw, Search, SearchX, Sparkles, Trash2, TriangleAlert, X } from 'lucide-react';
+import { ChevronRight, Lock, Plus, RotateCcw, Search, SearchX, Sparkles, Trash2, TriangleAlert, X } from 'lucide-react';
 import {
   memo,
   useCallback,
@@ -19,6 +19,7 @@ import { StateBadge } from '../components/StateBadge';
 import { EmptyState, ErrorState, ScreenHeader, plural } from '../components/ui';
 import { STATE_META, STATE_ORDER } from '../states';
 import type { AgentInfo, CellState, Inventory, OpRequest, Skill } from '../types';
+import { mayLeave } from '../nav';
 import { useApi } from '../useApi';
 import {
   EMPTY_FILTER,
@@ -34,6 +35,8 @@ import {
   type MatrixFilter,
   type Origin,
 } from './matrix-data';
+import { NewSkillDialog } from './NewSkillDialog';
+import { SkillDrawer, loadSelectedSkill, saveSelectedSkill } from './SkillDetail';
 
 const loadInventory = () => get<Inventory>('/api/inventory');
 const timeFmt = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -75,6 +78,24 @@ export function Matrix() {
 
 function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
   const preview = usePreview();
+  const [openSkill, setOpenSkill] = useState<string | null>(loadSelectedSkill);
+  const [creating, setCreating] = useState(false);
+  const selectSkill = useCallback((name: string | null) => {
+    setOpenSkill(name);
+    saveSelectedSkill(name);
+  }, []);
+  const openRef = useRef(openSkill);
+  openRef.current = openSkill;
+  const openDetail = useCallback(
+    (name: string) => {
+      const cur = openRef.current;
+      if (cur === name) return;
+      // switching skills drops unsaved edits of the open one: ask first
+      if (cur !== null && !mayLeave()) return;
+      selectSkill(name);
+    },
+    [selectSkill],
+  );
   const [filter, setFilter] = useState<MatrixFilter>(EMPTY_FILTER);
   const query = useDeferredValue(filter.query);
   const [openGroups, setOpenGroups] = useState<Record<Origin, boolean>>({ shared: true, own: true, external: true, plugin: false });
@@ -153,12 +174,23 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
             )}
           </>
         }
-        actions={actions}
+        actions={
+          <>
+            {actions}
+            {inv.agents.some((a) => a.writable) && (
+              <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
+                <Plus size={13} aria-hidden />
+                Nova skill
+              </button>
+            )}
+          </>
+        }
       />
 
       <Toolbar inv={inv} filter={filter} setFilter={setFilter} counts={counts} searchRef={searchRef} filtered={filtered} />
 
-      <div className="matrix-panel panel mt-3 overflow-x-auto xl:overflow-x-visible">
+      {/* relative: the sr-only labels in cells (absolute) stay inside the scrolling panel instead of widening the page */}
+      <div className="matrix-panel panel relative mt-3 overflow-x-auto xl:overflow-x-visible">
         <table
           className="matrix table-fixed border-separate border-spacing-0 text-sm"
           // the skill column keeps at least 13rem; narrow screens scroll sideways
@@ -233,7 +265,16 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
                 </tr>
                 {open &&
                   g.skills.map((s) => (
-                    <Row key={s.name} skill={s} agents={agents} selected={selected.has(s.name)} onSelect={toggleRow} onCell={onCell} />
+                    <Row
+                      key={s.name}
+                      skill={s}
+                      agents={agents}
+                      selected={selected.has(s.name)}
+                      open={openSkill === s.name}
+                      onSelect={toggleRow}
+                      onCell={onCell}
+                      onOpen={openDetail}
+                    />
                   ))}
               </tbody>
             );
@@ -259,6 +300,8 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
       </div>
 
       {selected.size > 0 && <BatchBar inv={inv} skills={selectedSkills} onClear={() => setSelected(new Set())} />}
+      {openSkill !== null && <SkillDrawer inv={inv} name={openSkill} onClose={() => selectSkill(null)} onSelect={selectSkill} />}
+      {creating && <NewSkillDialog agents={inv.agents} onClose={() => setCreating(false)} onCreated={selectSkill} />}
     </>
   );
 }
@@ -414,14 +457,18 @@ const Row = memo(function Row({
   skill,
   agents,
   selected,
+  open,
   onSelect,
   onCell,
+  onOpen,
 }: {
   skill: Skill;
   agents: AgentInfo[];
   selected: boolean;
+  open: boolean;
   onSelect: (name: string) => void;
   onCell: (req: OpRequest) => void;
+  onOpen: (name: string) => void;
 }) {
   const description = skill.copies.find((c) => c.frontmatter.description)?.frontmatter.description;
   const problems = skill.copies.flatMap((c) => c.frontmatter.errors);
@@ -432,7 +479,15 @@ const Row = memo(function Row({
       </td>
       <th scope="row" className="max-w-0 py-1.5 pr-3 text-left font-normal">
         <span className="flex items-center gap-1.5">
-          <span className="truncate font-medium text-fg">{skill.name}</span>
+          <button
+            type="button"
+            className="skill-link truncate font-medium text-fg"
+            aria-current={open ? 'true' : undefined}
+            onClick={() => onOpen(skill.name)}
+            title={`Abrir o detalhe de ${skill.name}`}
+          >
+            {skill.name}
+          </button>
           {problems.length > 0 && (
             <TriangleAlert size={12} className="shrink-0 text-warn" aria-label={`Alerta: ${problems.join('; ')}`}>
               <title>{problems.join('; ')}</title>

@@ -1,5 +1,5 @@
 import { HeartPulse, History, LayoutGrid, Puzzle, ScrollText, Sparkles, Trash2, type LucideIcon } from 'lucide-react';
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useEffect } from 'react';
 
 export type ScreenId = 'overview' | 'skills' | 'instructions' | 'plugins' | 'health' | 'history' | 'trash';
 
@@ -37,3 +37,31 @@ export function saveScreen(id: ScreenId): void {
 export const NavContext = createContext<(id: ScreenId) => void>(() => {});
 /** `const go = useNavigate(); go('health')` */
 export const useNavigate = () => useContext(NavContext);
+
+// ---------- unsaved edits ----------
+
+const guards = new Set<() => boolean>();
+
+/** True when every screen with unsaved edits agreed to drop them (asks the person). */
+export function mayLeave(): boolean {
+  for (const g of guards) if (!g()) return false;
+  return true;
+}
+
+/**
+ * While `dirty`, leaving the screen (sidebar) asks first, and closing or reloading the tab gets the browser's
+ * own warning. `message` is the question asked.
+ */
+export function useLeaveGuard(dirty: boolean, message = 'Há alterações não salvas. Descartar?'): void {
+  useEffect(() => {
+    if (!dirty) return;
+    const g = () => window.confirm(message);
+    const onUnload = (e: BeforeUnloadEvent) => e.preventDefault();
+    guards.add(g);
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      guards.delete(g);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, [dirty, message]);
+}

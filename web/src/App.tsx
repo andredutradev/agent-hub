@@ -5,7 +5,8 @@ import { PreviewProvider } from './components/PreviewDialog';
 import { Sidebar } from './components/Sidebar';
 import { ToastProvider } from './components/Toast';
 import { LiveProvider, useLiveStatus } from './live';
-import { NavContext, SCREENS, loadScreen, saveScreen, type ScreenId } from './nav';
+import { NavContext, SCREENS, loadScreen, mayLeave, saveScreen, type ScreenId } from './nav';
+import { Instructions } from './screens/Instructions';
 import { Matrix } from './screens/Matrix';
 import { Overview } from './screens/Overview';
 import { Placeholder } from './screens/Placeholder';
@@ -41,6 +42,7 @@ function Shell() {
   const live = useLiveStatus();
 
   const navigate = useCallback((id: ScreenId) => {
+    if (!mayLeave()) return;
     setScreen(id);
     saveScreen(id);
   }, []);
@@ -74,6 +76,8 @@ function Shell() {
               <Overview />
             ) : screen === 'skills' ? (
               <Matrix />
+            ) : screen === 'instructions' ? (
+              <Instructions />
             ) : (
               <Placeholder title={SCREENS.find((s) => s.id === screen)!.label} />
             )}

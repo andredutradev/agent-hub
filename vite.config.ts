@@ -13,5 +13,7 @@ export default defineConfig({
     // CSP is script-src 'self': no inline scripts, no data: URLs for modules
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
+    // the CodeMirror chunk (loaded only when an editor opens) is ~630 kB; served locally, never over the network
+    chunkSizeWarningLimit: 700,
   },
 });
