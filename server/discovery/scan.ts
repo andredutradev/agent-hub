@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
+import { lstat, open, readdir, readlink, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { Ctx } from '../ctx.js';
 import { PathPolicy } from '../security/paths.js';
@@ -19,7 +19,7 @@ async function resolveLink(path: string): Promise<{ linkTarget?: string; realPat
       if (hop >= MAX_HOPS) return { linkTarget, realPath: null };
       const t = await readlink(cur);
       linkTarget ??= t;
-      cur = isAbsolute(t) ? t : resolve(dirname(cur), t);
+      cur = isAbsolute(t) ? t : resolve(await realpath(dirname(cur)), t);
     }
     return { linkTarget, realPath: await realpath(cur) };
   } catch {
@@ -35,41 +35,61 @@ async function isDir(p: string): Promise<boolean> {
   }
 }
 
+const MAX_SKILL_MD = 256 * 1024;
+
 async function readFrontmatter(dir: string | null): Promise<Frontmatter> {
   if (dir === null) return { errors: ['broken link'] };
+  const file = join(dir, 'SKILL.md');
   try {
-    return parseFrontmatter(await readFile(join(dir, 'SKILL.md'), 'utf8'));
-  } catch {
-    return { errors: ['missing SKILL.md'] };
+    if (!(await stat(file)).isFile()) return { errors: ['unreadable SKILL.md'] };
+    const fh = await open(file, 'r');
+    try {
+      const buf = Buffer.alloc(MAX_SKILL_MD);
+      const { bytesRead } = await fh.read(buf, 0, MAX_SKILL_MD, 0);
+      return parseFrontmatter(buf.subarray(0, bytesRead).toString('utf8'));
+    } finally {
+      await fh.close();
+    }
+  } catch (e) {
+    return { errors: [(e as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing SKILL.md' : 'unreadable SKILL.md'] };
   }
 }
 
-function rootsOf(ctx: Ctx): RootRef[] {
-  const roots: RootRef[] = [{ owner: 'shared', mode: 'write', path: ctx.config.shared.skills }];
+async function safeHash(dir: string | null): Promise<string | 'too-large' | null> {
+  if (dir === null) return null;
+  try {
+    return await hashDir(dir);
+  } catch {
+    return null;
+  }
+}
+
+type ScanRoot = { ref: RootRef; exclude: Set<string> };
+
+function rootsOf(ctx: Ctx): ScanRoot[] {
+  const roots: ScanRoot[] = [
+    { ref: { owner: 'shared', mode: 'write', path: ctx.config.shared.skills }, exclude: new Set() },
+  ];
   for (const a of ctx.config.agents) {
-    for (const r of a.skillRoots) roots.push({ owner: a.id, mode: r.mode, path: r.path });
+    for (const r of a.skillRoots) {
+      roots.push({ ref: { owner: a.id, mode: r.mode, path: r.path }, exclude: new Set(r.exclude ?? []) });
+    }
   }
   return roots;
 }
 
 export async function scanRoots(ctx: Ctx): Promise<SkillCopy[]> {
   const policy = new PathPolicy(ctx);
-  const excludes = new Map<string, Set<string>>();
-  for (const a of ctx.config.agents) {
-    for (const r of a.skillRoots) excludes.set(r.path, new Set(r.exclude ?? []));
-  }
-
   const out: SkillCopy[] = [];
-  for (const root of rootsOf(ctx)) {
+  for (const { ref: root, exclude: skip } of rootsOf(ctx)) {
     let names: string[];
     try {
       names = await readdir(root.path);
     } catch {
       continue; // missing root
     }
-    const skip = excludes.get(root.path);
     for (const name of names.sort()) {
-      if (name.startsWith('.') || skip?.has(name)) continue;
+      if (name.startsWith('.') || skip.has(name)) continue;
       const path = join(root.path, name);
       let isLink: boolean;
       try {
@@ -80,6 +100,9 @@ export async function scanRoots(ctx: Ctx): Promise<SkillCopy[]> {
       const link = isLink ? await resolveLink(path) : { realPath: path as string | null, linkTarget: undefined };
       const realPath = isLink ? link.realPath : path;
       if (realPath !== null && !(await isDir(realPath))) continue; // loose files and links to files
+      const frontmatter = await readFrontmatter(realPath);
+      const hash = await safeHash(realPath);
+      if (realPath !== null && hash === null) frontmatter.errors.push('unreadable');
       const copy: SkillCopy = {
         id: createHash('sha1').update(path).digest('hex').slice(0, 12),
         name,
@@ -88,8 +111,8 @@ export async function scanRoots(ctx: Ctx): Promise<SkillCopy[]> {
         ...(link.linkTarget !== undefined ? { linkTarget: link.linkTarget } : {}),
         realPath,
         root: { ...root },
-        frontmatter: await readFrontmatter(realPath),
-        hash: realPath === null ? null : await hashDir(realPath),
+        frontmatter,
+        hash,
         external: realPath !== null && !policy.isInsideKnownRoot(realPath),
       };
       out.push(copy);

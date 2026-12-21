@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -14,6 +14,7 @@ let cleanup: () => Promise<void>;
 let outside: string;
 let copies: SkillCopy[];
 let home: string;
+let ctx0: Awaited<ReturnType<typeof makeFakeHome>>['ctx'];
 
 beforeAll(async () => {
   outside = await realpath(await mkdtemp(join(tmpdir(), 'agent-hub-ext-')));
@@ -21,7 +22,6 @@ beforeAll(async () => {
   await writeFile(join(outside, 'ext-skill', 'SKILL.md'), md('ext-skill'));
   const fh = await makeFakeHome({
     '~/.agents/skills/ui-review/SKILL.md': md('ui-review'),
-    '~/.claude/skills/ui-review': { link: '~/.agents/skills/ui-review' },
     '~/.claude/skills/graphify/SKILL.md': md('graphify'),
     '~/.codex/skills/graphify/SKILL.md': md('graphify') + 'different\n',
     '~/.claude/skills/old': { link: '/nope' },
@@ -33,6 +33,8 @@ beforeAll(async () => {
     '~/.claude/skills/loose.md': 'loose',
   });
   home = fh.home;
+  ctx0 = fh.ctx;
+  await symlink('../../.agents/skills/ui-review', join(home, '.claude/skills/ui-review'));
   cleanup = fh.cleanup;
   await symlink(join(outside, 'ext-skill'), join(home, '.agents/skills/ext'));
   copies = await scanRoots(fh.ctx);
@@ -72,7 +74,9 @@ describe('scanRoots', () => {
     expect(c.external).toBe(false);
   });
 
-  it('cycle does not hang and yields realPath null', { timeout: 2000 }, () => {
+  it('cycle does not hang and yields realPath null', { timeout: 2000 }, async () => {
+    const again = await scanRoots(ctx0);
+    expect(again.find((c) => c.path === join(home, '.claude/skills/a'))!.realPath).toBeNull();
     expect(find('.claude/skills/a')!.realPath).toBeNull();
     expect(find('.claude/skills/b')!.realPath).toBeNull();
   });
@@ -98,6 +102,68 @@ describe('scanRoots', () => {
     expect(find('.claude/skills/.hidden')).toBeUndefined();
     expect(find('.claude/skills/loose.md')).toBeUndefined();
     expect(find('.codex/skills/.system')).toBeUndefined();
+  });
+});
+
+describe('robustness', () => {
+  const homes: (() => Promise<void>)[] = [];
+  afterAll(async () => {
+    for (const c of homes) await c();
+  });
+
+  it('resolves relative links against the physical parent', async () => {
+    const fh = await makeFakeHome({
+      '~/elsewhere/target/SKILL.md': md('t'),
+      '~/elsewhere/skills/.keep': '',
+      '~/.codex/skills': { link: '~/elsewhere/skills' },
+    });
+    homes.push(fh.cleanup);
+    await symlink('../target', join(fh.home, 'elsewhere/skills/rel'));
+    const c = (await scanRoots(fh.ctx)).find((x) => x.name === 'rel')!;
+    expect(c.realPath).toBe(join(fh.home, 'elsewhere/target'));
+    expect(c.frontmatter.errors).toEqual([]);
+  });
+
+  it('honors a non-dot exclude, per root', async () => {
+    const fh = await makeFakeHome({
+      '~/.claude/skills/synced/s/SKILL.md': md('s'),
+      '~/.claude/skills/keep/SKILL.md': md('keep'),
+    });
+    homes.push(fh.cleanup);
+    const names = (await scanRoots(fh.ctx)).filter((x) => x.root.path.endsWith('.claude/skills')).map((x) => x.name);
+    expect(names).toContain('keep');
+    expect(names).not.toContain('synced');
+  });
+
+  it.skipIf(process.getuid?.() === 0)('unreadable subdirectory degrades to hash null', async () => {
+    const fh = await makeFakeHome({
+      '~/.agents/skills/locked/SKILL.md': md('locked'),
+      '~/.agents/skills/locked/sub/f': 'x',
+    });
+    const sub = join(fh.home, '.agents/skills/locked/sub');
+    homes.push(async () => {
+      await chmod(sub, 0o755);
+      await fh.cleanup();
+    });
+    await chmod(sub, 0o000);
+    const c = (await scanRoots(fh.ctx)).find((x) => x.name === 'locked')!;
+    expect(c.hash).toBeNull();
+    expect(c.frontmatter.errors).toContain('unreadable');
+    expect(c.frontmatter.name).toBe('locked');
+  });
+
+  it('distinguishes missing, non-file and oversized SKILL.md', async () => {
+    const fh = await makeFakeHome({
+      '~/.agents/skills/dirmd/SKILL.md/x': 'x',
+      '~/.agents/skills/nomd/a': 'x',
+      '~/.agents/skills/big/SKILL.md': md('big') + 'y'.repeat(400 * 1024),
+    });
+    homes.push(fh.cleanup);
+    const all = await scanRoots(fh.ctx);
+    const get = (n: string) => all.find((x) => x.name === n)!;
+    expect(get('dirmd').frontmatter.errors).toEqual(['unreadable SKILL.md']);
+    expect(get('nomd').frontmatter.errors).toEqual(['missing SKILL.md']);
+    expect(get('big').frontmatter.name).toBe('big');
   });
 });
 
