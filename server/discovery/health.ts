@@ -144,14 +144,22 @@ export async function findHealthIssues(inv: Inventory, ctx: Ctx): Promise<Health
         );
       }
     }
-    for (const [agent, cell] of Object.entries(skill.cells)) {
-      if (!cell.states.includes('duplicate')) continue;
+    const dups = new Map<string, { agents: string[]; paths: string[] }>();
+    for (const a of inv.agents) {
+      const cell = skill.cells[a.id];
+      if (!cell?.states.includes('duplicate')) continue;
       const paths = cell.copyIds.map((id) => byId.get(id)?.path).filter((p): p is string => p !== undefined);
+      const key = paths.join('|');
+      const entry = dups.get(key) ?? { agents: [], paths };
+      entry.agents.push(a.name);
+      dups.set(key, entry);
+    }
+    for (const { agents, paths } of dups.values()) {
       out.push(
         issue(
           'duplicate',
           'warn',
-          `Duplicada em ${agentName.get(agent) ?? agent}: ${skill.name}`,
+          `Duplicada em ${agents.join(', ')}: ${skill.name}`,
           'Há mais de uma cópia diferente desta skill visível para o agente.',
           paths,
           false,

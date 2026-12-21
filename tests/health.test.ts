@@ -69,6 +69,27 @@ describe('findHealthIssues', () => {
     expect(d.length).toBeGreaterThanOrEqual(1);
     expect(d[0]).toMatchObject({ severity: 'warn', fixable: false });
     expect(d[0]!.paths.length).toBe(2);
+    expect(d[0]!.title).toBe('Duplicada em Codex: dup');
+  });
+
+  it('merges duplicates seen by several agents into one issue naming all agents', async () => {
+    const fh = await makeFakeHome({
+      '~/.agents/skills/dup/SKILL.md': md('dup'),
+      '~/.codex/skills/dup/SKILL.md': md('dup'),
+    });
+    try {
+      const inv = await buildInventory(fh.ctx);
+      const skill = inv.skills.find((s) => s.name === 'dup')!;
+      skill.cells['claude'] = { ...skill.cells['codex']!, states: ['duplicate'] };
+      const got = (await findHealthIssues(inv, fh.ctx)).filter((i) => i.kind === 'duplicate');
+      expect(got).toHaveLength(1);
+      expect(got[0]!.title).toBe('Duplicada em Claude Code, Codex: dup');
+      expect(got[0]!.paths.slice().sort()).toEqual(
+        [join(fh.home, '.agents/skills/dup'), join(fh.home, '.codex/skills/dup')].sort(),
+      );
+    } finally {
+      await fh.cleanup();
+    }
   });
 
   it('detects invalid frontmatter', () => {
