@@ -1,0 +1,65 @@
+{
+  "hubDir": "~/.agent-hub",
+  "shared": {
+    "skills": "~/.agents/skills",
+    "instructions": "~/.agents/AGENTS.md",
+    "lock": "~/.agents/.skill-lock.json",
+    "marketplace": "~/.agents/plugins/marketplace.json"
+  },
+  "agents": [
+    {
+      "id": "claude",
+      "name": "Claude Code",
+      "color": "#d97757",
+      "writable": true,
+      "readsShared": "links",
+      "skillRoots": [
+        { "path": "~/.claude/skills", "mode": "write", "exclude": ["synced", ".trash"] },
+        { "path": "~/.claude/skills/synced", "mode": "read" }
+      ],
+      "instructions": "~/.claude/CLAUDE.md",
+      "plugins": {
+        "kind": "claude",
+        "settings": "~/.claude/settings.json",
+        "installed": "~/.claude/plugins/installed_plugins.json",
+        "cache": "~/.claude/plugins/cache"
+      }
+    },
+    {
+      "id": "codex",
+      "name": "Codex",
+      "color": "#10a37f",
+      "writable": true,
+      "readsShared": "direct",
+      "skillRoots": [
+        { "path": "~/.codex/skills", "mode": "write", "exclude": [".system"] },
+        { "path": "~/.codex/skills/.system", "mode": "read" }
+      ],
+      "instructions": "~/.codex/AGENTS.md",
+      "plugins": {
+        "kind": "codex",
+        "config": "~/.codex/config.toml",
+        "cache": "~/.codex/plugins/cache"
+      }
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "color": "#4285f4",
+      "writable": false,
+      "readsShared": "none",
+      "skillRoots": [
+        { "path": "~/.gemini/antigravity-acp/builtin/skills", "mode": "read" }
+      ]
+    },
+    {
+      "id": "copilot",
+      "name": "GitHub Copilot",
+      "color": "#8957e5",
+      "writable": false,
+      "readsShared": "none",
+      "skillRoots": [],
+      "detect": "~/.copilot"
+    }
+  ]
+}
