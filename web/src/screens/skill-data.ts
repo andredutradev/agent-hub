@@ -43,8 +43,11 @@ export function copyActions(skill: Skill, c: SkillCopy, agents: AgentInfo[]): Co
   const writable = isWritableCopy(c, agents);
   const shared = sharedOf(skill);
   const readOnlyReason = 'Esta cópia está numa pasta somente leitura';
-  const sameNameIn = (owner: string) =>
-    skill.copies.filter((x) => x.root.owner === owner && x.root.plugin === undefined && baseName(x.path) === baseName(c.path));
+  /** like the server: only the target's write root counts (a read-only or plugin copy there does not block) */
+  const sameNameInWriteRoot = (owner: string) =>
+    skill.copies.some(
+      (x) => x.root.owner === owner && x.root.mode === 'write' && x.root.plugin === undefined && baseName(x.path) === baseName(c.path),
+    );
 
   let promote: Availability | null = null;
   if (writable && c.root.owner !== 'shared' && !c.isLink) {
@@ -68,12 +71,18 @@ export function copyActions(skill: Skill, c: SkillCopy, agents: AgentInfo[]): Co
     }
   }
 
+  // R25: copying only reads the source, so read-only and plugin copies can be copied too. The target is a write
+  // root: the shared folder or a writable agent's, unless the copy already lives in that very write root.
   const copyTo: CopyActions['copyTo'] = [];
-  if (writable && c.realPath !== null) {
-    const targets: CopyTarget[] = [...(c.root.owner === 'shared' ? [] : ['shared' as const]), ...agents.filter((a) => a.writable && a.id !== c.root.owner).map((a) => a.id)];
+  if (c.realPath !== null) {
+    const inWriteRootOf = (owner: string) => c.root.owner === owner && c.root.mode === 'write' && c.root.plugin === undefined;
+    const targets: CopyTarget[] = [
+      ...(inWriteRootOf('shared') ? [] : ['shared' as const]),
+      ...agents.filter((a) => a.writable && !inWriteRootOf(a.id)).map((a) => a.id),
+    ];
     for (const t of targets) {
       const where = t === 'shared' ? 'a pasta compartilhada' : agentName(agents, t);
-      copyTo.push({ target: t, ...(sameNameIn(t).length ? no(`Já existe ${baseName(c.path)} em ${where}`) : ok) });
+      copyTo.push({ target: t, ...(sameNameInWriteRoot(t) ? no(`Já existe ${baseName(c.path)} em ${where}`) : ok) });
     }
   }
 
@@ -281,4 +290,29 @@ export function instructionRows(inv: Pick<Inventory, 'agents' | 'instructions'>,
     const issue = issues.find((i) => i.kind === 'instructions-unlinked' && i.paths.some((p) => normPath(p) === normPath(info.path)));
     return { agent, status: 'file', path: info.path, ...(issue ? { issueId: issue.id, fixable: issue.fixable } : {}) };
   });
+}
+
+// ---------- line endings (R26) ----------
+
+/** The file's line separator: CRLF when it has any, LF otherwise. */
+export const eolOf = (text: string): '\r\n' | '\n' => (text.includes('\r\n') ? '\r\n' : '\n');
+/** CodeMirror works with LF only. */
+export const toEditorText = (text: string) => text.replace(/\r\n/g, '\n');
+/** Back from the editor with the file's own separator, so a save never rewrites every line ending. */
+export const fromEditorText = (text: string, eol: '\r\n' | '\n') => (eol === '\r\n' ? text.replace(/\r?\n/g, '\r\n') : text);
+
+// ---------- bounded concurrency (R26) ----------
+
+/** `Promise.all(items.map(fn))` with at most `limit` running at once; results keep the input order. */
+export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
 }

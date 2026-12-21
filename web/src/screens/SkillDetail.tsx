@@ -11,6 +11,7 @@ import {
   History,
   Lock,
   PencilLine,
+  RotateCcw,
   SquarePen,
   Trash2,
   TriangleAlert,
@@ -41,6 +42,7 @@ import {
   editorLanguage,
   isTextFile,
   journalTouches,
+  mapLimit,
   primaryCopy,
   validateNewName,
   type Availability,
@@ -302,6 +304,7 @@ function CopyPicker({ skill, copy, agents, home, onPick }: { skill: Skill; copy:
             <span>{ownerLabel(c, agents)}</span>
             {c.root.plugin && <span className="text-fg-3">plugin</span>}
             {c.isLink && <span className="text-fg-3">link</span>}
+            {c.root.mode === 'read' && !c.root.plugin && <span className="text-fg-3">somente leitura</span>}
           </label>
         ))}
       </div>
@@ -416,21 +419,35 @@ function Actions({
   const preview = usePreview();
   const [renaming, setRenaming] = useState(false);
   const name = (id: string) => (id === 'shared' ? 'a pasta compartilhada' : (inv.agents.find((a) => a.id === id)?.name ?? id));
-  const run = (req: OpRequest, onDone?: () => void) => preview.open({ requests: [req] }, onDone ? { onDone } : {});
+  // an action may move, rename or remove the copy being edited: unsaved edits are confirmed first (I2)
+  const run = (req: OpRequest, onDone?: () => void) => {
+    if (!mayLeave()) return;
+    preview.open({ requests: [req] }, onDone ? { onDone } : {});
+  };
+  const copyMenu = actions.copyTo.length > 0 && (
+    <Menu icon={Copy} label="Copiar para…">
+      {actions.copyTo.map((t) => (
+        <MenuItem key={t.target} a={t} onClick={() => run({ op: 'copyTo', copyId: copy.id, agent: t.target })}>
+          {t.target === 'shared' ? 'Pasta compartilhada' : name(t.target)}
+        </MenuItem>
+      ))}
+    </Menu>
+  );
 
   useEffect(() => setRenaming(false), [copy.id]);
 
-  if (actions.readOnly && !canCompare) {
-    return (
-      <p className="flex items-center gap-1.5 text-sm text-fg-3">
-        <Lock size={13} aria-hidden />
-        {copy.root.plugin ? 'Vem de um plugin: para mudar, ative ou desative o plugin.' : 'Esta cópia está numa pasta somente leitura; o painel não a altera.'}
-      </p>
-    );
-  }
+  const readOnlyNote = actions.readOnly && (
+    <p className="flex items-center gap-1.5 text-sm text-fg-3">
+      <Lock size={13} aria-hidden />
+      {copy.root.plugin
+        ? 'Vem de um plugin: para mudar, ative ou desative o plugin. Para editar, copie para um agente.'
+        : 'Esta cópia está numa pasta somente leitura; o painel não a altera. Para editar, copie para um agente.'}
+    </p>
+  );
 
   return (
     <div className="flex flex-col gap-2">
+      {readOnlyNote}
       <div className="flex flex-wrap items-center gap-1.5" role="toolbar" aria-label="Ações da skill">
         {actions.promote && (
           <ActionButton icon={ArrowUpFromLine} a={actions.promote} onClick={() => run({ op: 'promote', copyId: copy.id })}>
@@ -442,15 +459,7 @@ function Actions({
             Tornar própria do {name(m.agent)}
           </ActionButton>
         ))}
-        {actions.copyTo.length > 0 && (
-          <Menu icon={Copy} label="Copiar para…">
-            {actions.copyTo.map((t) => (
-              <MenuItem key={t.target} a={t} onClick={() => run({ op: 'copyTo', copyId: copy.id, agent: t.target })}>
-                {t.target === 'shared' ? 'Pasta compartilhada' : name(t.target)}
-              </MenuItem>
-            ))}
-          </Menu>
-        )}
+        {copyMenu}
         {canCompare && (
           <ActionButton icon={GitCompare} a={{ enabled: true }} onClick={onCompare}>
             Comparar
@@ -808,21 +817,36 @@ const HISTORY_SCAN = 100;
 function HistoryTab({ skill }: { skill: Skill }) {
   const preview = usePreview();
   const copies = skill.copies;
-  const hist = useApi(async () => {
-    const list = await get<JournalSummary[]>('/api/journal');
-    const files = await Promise.all(list.slice(0, HISTORY_SCAN).map((j) => get<JournalFile>(`/api/journal/${j.id}`).catch(() => null)));
-    return files.filter((j): j is JournalFile => j !== null && journalTouches(j, skill.name, copies));
-  });
+  // R26: not reloaded on every inventory change (that would be ~100 requests each time); at most 6 at once
+  const hist = useApi(
+    async () => {
+      const list = await get<JournalSummary[]>('/api/journal');
+      const files = await mapLimit(list.slice(0, HISTORY_SCAN), 6, (j) => get<JournalFile>(`/api/journal/${j.id}`).catch(() => null));
+      return files.filter((j): j is JournalFile => j !== null && journalTouches(j, skill.name, copies));
+    },
+    { live: false },
+  );
   if (hist.error && !hist.data) return <ErrorState error={hist.error} onRetry={hist.reload} />;
   if (!hist.data) return <LinesSkeleton />;
+  const refresh = (
+    <button type="button" className="btn btn-ghost h-6 px-2 text-xs" onClick={hist.reload} disabled={hist.reloading}>
+      <RotateCcw size={12} className={hist.reloading ? 'animate-spin [animation-direction:reverse]' : ''} aria-hidden />
+      Atualizar
+    </button>
+  );
   if (hist.data.length === 0) {
     return (
-      <EmptyState icon={History} title="Nenhuma operação com esta skill">
+      <EmptyState icon={History} title="Nenhuma operação com esta skill" action={refresh}>
         O que o painel fizer com ela (ativar, editar, mover, remover) aparece aqui, com Desfazer.
       </EmptyState>
     );
   }
   return (
+    <>
+    <p className="mb-2 flex items-center justify-between gap-2 text-xs text-fg-3">
+      <span>Das {HISTORY_SCAN} operações mais recentes</span>
+      {refresh}
+    </p>
     <ul className="flex flex-col overflow-hidden rounded-lg border border-line" aria-label="Histórico da skill">
       {hist.data.map((j) => {
         const st = JOURNAL_STATUS[j.status];
@@ -841,7 +865,7 @@ function HistoryTab({ skill }: { skill: Skill }) {
               </p>
             </div>
             {j.status === 'done' && (
-              <button type="button" className="btn btn-ghost h-6 px-2 text-xs" onClick={() => preview.open({ undoOf: j.id })}>
+              <button type="button" className="btn btn-ghost h-6 px-2 text-xs" onClick={() => preview.open({ undoOf: j.id }, { onDone: hist.reload })}>
                 <Undo2 size={12} aria-hidden />
                 Desfazer
               </button>
@@ -850,6 +874,7 @@ function HistoryTab({ skill }: { skill: Skill }) {
         );
       })}
     </ul>
+    </>
   );
 }
 

@@ -1,6 +1,7 @@
 import { CircleAlert, GitCompare, Lock, RotateCcw, Save } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiError } from '../api';
+import { eolOf, fromEditorText, toEditorText } from '../screens/skill-data';
 import type { OpRequest } from '../types';
 import { CodeEditor } from './lazy';
 import { DiffView } from './DiffView';
@@ -94,6 +95,12 @@ export function EditPane({
   const preview = usePreview();
   const toast = useToast();
   const [comparing, setComparing] = useState(false);
+  // R26: CodeMirror works with LF; the draft keeps the file's own separator (a CRLF file stays CRLF, and undoing
+  // every edit gives back the exact original, so the draft is clean again)
+  const eol = eolOf(d.base?.content ?? '');
+  const editorText = useMemo(() => toEditorText(d.draft), [d.draft]);
+  const { setDraft } = d;
+  const onEditorChange = useCallback((s: string) => setDraft(fromEditorText(s, eol)), [setDraft, eol]);
   const [checking, setChecking] = useState(false);
 
   useEffect(() => {
@@ -169,7 +176,7 @@ export function EditPane({
         <DiffView a={d.disk.content} b={d.draft} labelA="No disco" labelB="Seu texto" />
       ) : (
         <div className="min-h-[24rem] flex-1 overflow-hidden rounded-lg border border-line">
-          <CodeEditor value={d.draft} language={language} onChange={d.setDraft} readOnly={readOnly !== undefined} onSave={save} label={label} />
+          <CodeEditor value={editorText} language={language} onChange={onEditorChange} readOnly={readOnly !== undefined} onSave={save} label={label} />
         </div>
       )}
     </div>

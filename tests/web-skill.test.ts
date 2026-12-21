@@ -5,8 +5,12 @@ import {
   compareCandidates,
   copyActions,
   editorLanguage,
+  eolOf,
+  fromEditorText,
   journalTouches,
+  mapLimit,
   primaryCopy,
+  toEditorText,
   safeHref,
   sideBySide,
   splitFrontmatter,
@@ -96,7 +100,7 @@ describe('copyActions', () => {
     expect(a.remove.enabled).toBe(true);
   });
 
-  it('read-only and plugin copies show no write actions', () => {
+  it('read-only and plugin copies: no write actions on the copy, but Copiar para… is offered (R25)', () => {
     const sys = copy('x1', 'skill-installer', 'codex', SYSTEM, { root: { owner: 'codex', mode: 'read', path: SYSTEM } });
     const plug = copy('p1', 'brainstorming', 'claude', '/h/.claude/plugins/cache/x/skills', {
       root: { owner: 'claude', mode: 'read', path: '/h/.claude/plugins/cache/x/skills', plugin: 'superpowers@x' },
@@ -110,7 +114,25 @@ describe('copyActions', () => {
       expect(a.rename.enabled).toBe(false);
       expect(a.remove.enabled).toBe(false);
       expect(a.edit.enabled).toBe(false);
+      expect(a.copyTo.length).toBeGreaterThan(0);
     }
+    // a copy in a read root of an agent can be copied into that agent's own write root
+    const sysTargets = copyActions(skill(sys.name, [sys]), sys, agents).copyTo;
+    expect(sysTargets.map((t) => [t.target, t.enabled])).toEqual([
+      ['shared', true],
+      ['claude', true],
+      ['codex', true],
+    ]);
+    const plugTargets = copyActions(skill(plug.name, [plug]), plug, agents).copyTo.map((t) => t.target);
+    expect(plugTargets).toEqual(['shared', 'claude', 'codex']);
+  });
+
+  it('copyTo targets are disabled only by a same-name copy in the target write root', () => {
+    const sys = copy('x1', 'skill-installer', 'codex', SYSTEM, { root: { owner: 'codex', mode: 'read', path: SYSTEM } });
+    const own = copy('c1', 'skill-installer', 'codex', CODEX);
+    const a = copyActions(skill('skill-installer', [sys, own]), sys, agents);
+    expect(a.copyTo.find((t) => t.target === 'codex')?.enabled).toBe(false);
+    expect(a.copyTo.find((t) => t.target === 'claude')?.enabled).toBe(true);
   });
 
   it('a broken link can be removed but not edited, copied or renamed', () => {
@@ -304,5 +326,40 @@ describe('instructionRows', () => {
       ['copilot', 'missing', null],
       ['antigravity', 'none', null],
     ]);
+  });
+});
+
+describe('line endings (R26)', () => {
+  it('detects CRLF and round-trips through the editor text', () => {
+    const crlf = 'a\r\nb\r\n';
+    expect(eolOf(crlf)).toBe('\r\n');
+    expect(eolOf('a\nb\n')).toBe('\n');
+    expect(eolOf('')).toBe('\n');
+    expect(toEditorText(crlf)).toBe('a\nb\n');
+    expect(fromEditorText(toEditorText(crlf), '\r\n')).toBe(crlf);
+    expect(fromEditorText('a\nb', '\n')).toBe('a\nb');
+  });
+
+  it('an edit keeps CRLF everywhere, and undoing it gives back the original exactly', () => {
+    const crlf = '---\r\nname: x\r\n---\r\n';
+    const edited = fromEditorText(toEditorText(crlf).replace('name: x', 'name: y'), eolOf(crlf));
+    expect(edited).toBe('---\r\nname: y\r\n---\r\n');
+    expect(fromEditorText(toEditorText(edited).replace('name: y', 'name: x'), eolOf(crlf))).toBe(crlf);
+  });
+});
+
+describe('mapLimit (R26)', () => {
+  it('keeps order and never runs more than the limit at once', async () => {
+    let running = 0;
+    let peak = 0;
+    const out = await mapLimit([1, 2, 3, 4, 5, 6, 7], 3, async (n) => {
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise((r) => setTimeout(r, 2 + (n % 3)));
+      running--;
+      return n * 10;
+    });
+    expect(out).toEqual([10, 20, 30, 40, 50, 60, 70]);
+    expect(peak).toBe(3);
   });
 });
