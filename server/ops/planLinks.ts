@@ -1,5 +1,6 @@
-import { lstat, readFile, realpath } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { lstat, readFile, readlink, realpath } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import { parse } from 'smol-toml';
 import type { AgentConfig } from '../config.js';
 import type { Ctx } from '../ctx.js';
@@ -18,16 +19,27 @@ export type PlanPart = Required<Pick<Plan, 'title' | 'steps' | 'warnings' | 'cod
  */
 export class PlanState {
   private readonly texts = new Map<string, string>();
+  /** Fingerprint of each file as it was read (same format as the executor's), so an edit made later is STALE. */
+  readonly readPrints = new Map<string, string>();
   readonly edited = new Set<string>();
 
   async text(path: string): Promise<string> {
     let t = this.texts.get(path);
     if (t === undefined) {
+      let st;
       try {
-        t = await readFile(path, 'utf8');
+        st = await lstat(path);
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      }
+      if (!st) {
         t = '';
+        this.readPrints.set(path, 'absent');
+      } else {
+        const link = st.isSymbolicLink() ? await readlink(path) : null;
+        const bytes = await readFile(path);
+        t = bytes.toString('utf8');
+        this.readPrints.set(path, link !== null ? `link:${link}` : `file:${createHash('sha256').update(bytes).digest('hex')}`);
       }
       this.texts.set(path, t);
     }
@@ -103,6 +115,16 @@ function cellOf(skill: Skill, agentId: string): Cell {
 }
 
 const cellCopies = (skill: Skill, cell: Cell) => skill.copies.filter((c) => cell.copyIds.includes(c.id));
+
+/**
+ * Whether link `c` stops working when `target` goes away: for a link target, `c` must point at that link's path
+ * (a link straight to the same external folder does not depend on it); for a folder, same real path.
+ */
+function dependsOn(c: SkillCopy, target: SkillCopy): boolean {
+  if (!c.isLink || c.id === target.id) return false;
+  if (!target.isLink) return samePath(c.realPath, target.realPath);
+  return c.linkTarget !== undefined && samePath(resolve(dirname(c.path), c.linkTarget), target.path);
+}
 
 const sharedCopy = (skill: Skill) => skill.copies.find((c) => c.root.owner === 'shared' && !c.root.plugin);
 
@@ -285,7 +307,7 @@ export async function planMakeOwn(req: Req<'makeOwn'>, inv: Inventory, ctx: Ctx,
   const warnings: string[] = [];
 
   const atDest = skill.copies.find((c) => samePath(c.path, dest));
-  if (atDest?.isLink && samePath(atDest.realPath, shared.realPath)) steps.push({ kind: 'unlink', link: atDest.path });
+  if (atDest && dependsOn(atDest, shared)) steps.push({ kind: 'unlink', link: atDest.path });
   else if (atDest || (await exists(dest))) throw new PlanError('NAME_TAKEN', `${agent.name} já tem algo chamado ${basename(dest)}`);
   steps.push({ kind: 'move', from: shared.path, to: dest });
 
@@ -293,12 +315,7 @@ export async function planMakeOwn(req: Req<'makeOwn'>, inv: Inventory, ctx: Ctx,
     if (other.id === agent.id) continue;
     const links = skill.copies.filter(
       (c) =>
-        c.isLink &&
-        c.root.owner === other.id &&
-        c.root.mode === 'write' &&
-        !c.root.plugin &&
-        other.writable &&
-        samePath(c.realPath, shared.realPath),
+        c.root.owner === other.id && c.root.mode === 'write' && !c.root.plugin && other.writable && dependsOn(c, shared),
     );
     for (const c of links) steps.push({ kind: 'unlink', link: c.path });
     if (links.length || other.readsShared === 'direct') warnings.push(`${other.name} perde acesso a ${skill.name}`);
@@ -332,14 +349,11 @@ export async function planRemove(req: Req<'remove'>, inv: Inventory, ctx: Ctx, s
   const steps: Step[] = [{ kind: 'trash', path: copy.path }];
   const all = inv.skills.flatMap((s) => s.copies);
   const removed = new Set([copy.id]);
-  if (!copy.isLink && copy.realPath !== null) {
-    for (const c of all) {
-      if (c.id === copy.id || !c.isLink || c.root.plugin || c.root.mode !== 'write') continue;
-      if (c.root.owner !== 'shared' && !agentOf(ctx, c.root.owner).writable) continue;
-      if (!samePath(c.realPath, copy.realPath)) continue;
-      steps.push({ kind: 'unlink', link: c.path });
-      removed.add(c.id);
-    }
+  for (const c of all) {
+    if (c.root.plugin || c.root.mode !== 'write' || !dependsOn(c, copy)) continue;
+    if (c.root.owner !== 'shared' && !agentOf(ctx, c.root.owner).writable) continue;
+    steps.push({ kind: 'unlink', link: c.path });
+    removed.add(c.id);
   }
   const real = copy.realPath;
   if (real !== null && !all.some((c) => !removed.has(c.id) && samePath(c.realPath, real))) {

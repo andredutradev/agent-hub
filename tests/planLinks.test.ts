@@ -1,10 +1,11 @@
-import { lstat, mkdir, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readlink, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildInventory } from '../server/discovery/inventory.js';
 import type { Inventory } from '../server/discovery/types.js';
 import { PlanError } from '../server/ops/errors.js';
 import { Executor } from '../server/ops/executor.js';
+import { PlanState } from '../server/ops/planLinks.js';
 import { planOps } from '../server/ops/planner.js';
 import type { OpRequest, Plan } from '../server/ops/types.js';
 import { makeFakeHome } from './helpers/fakeHome.js';
@@ -235,6 +236,56 @@ describe('planOps: link and folder operations', () => {
     expect(await readFile(join(env.ext, 'SKILL.md'), 'utf8')).toBe(md('monisystem-desk'));
     expect(await readlink(env.p('.claude/skills/monisystem-desk'))).toBe(env.ext);
     expect(await exists(env.p('.agents/skills/monisystem-desk'))).toBe(false);
+  });
+
+  it('remove of a shared link also unlinks the links that point at it (no broken link left)', async () => {
+    const env = await setup();
+    await unlink(env.p('.claude/skills/monisystem-desk'));
+    await symlink(env.p('.agents/skills/monisystem-desk'), env.p('.claude/skills/monisystem-desk'));
+    const inv = await buildInventory(env.ctx);
+    const plan = await planOps(
+      [{ op: 'remove', copyId: copyId(inv, 'monisystem-desk', env.p('.agents/skills/monisystem-desk')) }],
+      env.ctx,
+    );
+    expect(plan.steps).toEqual([
+      { kind: 'trash', path: env.p('.agents/skills/monisystem-desk') },
+      { kind: 'unlink', link: env.p('.claude/skills/monisystem-desk') },
+    ]);
+    await new Executor(env.ctx).execute(plan);
+    const after = await buildInventory(env.ctx);
+    expect(after.skills.find((s) => s.name === 'monisystem-desk')).toBeUndefined();
+    expect(after.skills.some((s) => Object.values(s.cells).some((c) => c.states.includes('broken')))).toBe(false);
+    expect(await readFile(join(env.ext, 'SKILL.md'), 'utf8')).toBe(md('monisystem-desk'));
+  });
+
+  it('makeOwn of an external shared link keeps a Claude link that points straight at the external folder', async () => {
+    const env = await setup();
+    const plan = await planOps([{ op: 'makeOwn', skill: 'monisystem-desk', agent: 'codex' }], env.ctx);
+    expect(plan.steps).toEqual([
+      { kind: 'move', from: env.p('.agents/skills/monisystem-desk'), to: env.p('.codex/skills/monisystem-desk') },
+    ]);
+    expect(plan.warnings).not.toContain('Claude Code perde acesso a monisystem-desk');
+    await new Executor(env.ctx).execute(plan);
+    expect(await readlink(env.p('.claude/skills/monisystem-desk'))).toBe(env.ext);
+    const after = await buildInventory(env.ctx);
+    expect(states(after, 'monisystem-desk', 'claude')).toEqual(['external']);
+    expect(states(after, 'monisystem-desk', 'codex')).toEqual(['external']);
+  });
+
+  it('config.toml changed after the planner read it → execute is STALE', async () => {
+    const env = await setup({ '~/.codex/config.toml': 'model = "o3"\n' });
+    class EditAfterRead extends PlanState {
+      override async text(path: string): Promise<string> {
+        const t = await super.text(path);
+        await writeFile(path, `${t}# editado por outro programa\n`);
+        return t;
+      }
+    }
+    const plan = await planOps([{ op: 'deactivate', skill: 'ui-review', agent: 'codex' }], env.ctx, {
+      state: new EditAfterRead(),
+    });
+    await expect(new Executor(env.ctx).execute(plan)).rejects.toMatchObject({ code: 'STALE' });
+    expect(await readFile(env.p('.codex/config.toml'), 'utf8')).toContain('# editado por outro programa');
   });
 
   it('remove removes Codex disable blocks that point to the removed folder', async () => {

@@ -98,10 +98,10 @@ function planOne(req: OpRequest, inv: Inventory, ctx: Ctx, st: PlanState): Promi
 }
 
 /** Plans a batch of requests as one Plan: merged steps, conflict check, fingerprint of every touched path. */
-export async function planOps(reqs: OpRequest[], ctx: Ctx): Promise<Plan> {
+export async function planOps(reqs: OpRequest[], ctx: Ctx, opts: { state?: PlanState } = {}): Promise<Plan> {
   if (!reqs.length) throw new PlanError('NOT_FOUND', 'nenhuma operação pedida');
   const inv = await buildInventory(ctx);
-  const st = new PlanState();
+  const st = opts.state ?? new PlanState();
   const parts: PlanPart[] = [];
   for (const req of reqs) parts.push(await planOne(req, inv, ctx, st));
 
@@ -142,6 +142,8 @@ export async function planOps(reqs: OpRequest[], ctx: Ctx): Promise<Plan> {
     warnings: [...new Set(warnings)],
     fingerprint: await fingerprint([...new Set(acted.map((t) => t.path))]),
   };
+  // files whose text the plan was built from: their state when read, not now (a later edit must make it STALE)
+  for (const path of st.edited) plan.fingerprint[path] = st.readPrints.get(path)!;
   if (codexVerify.length) plan.codexVerify = codexVerify;
   return plan;
 }
