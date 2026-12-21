@@ -158,18 +158,18 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
 
       <Toolbar inv={inv} filter={filter} setFilter={setFilter} counts={counts} searchRef={searchRef} filtered={filtered} />
 
-      <div className="matrix-panel panel mt-3 overflow-x-auto lg:overflow-x-visible">
+      <div className="matrix-panel panel mt-3 overflow-x-auto xl:overflow-x-visible">
         <table
           className="matrix table-fixed border-separate border-spacing-0 text-sm"
           // the skill column keeps at least 13rem; narrow screens scroll sideways
-          style={{ width: `max(100%, ${2.5 + 13 + agents.length * (agents.length > 1 ? 7 : 12)}rem)` }}
+          style={{ width: `max(100%, ${2.5 + 13 + agents.length * (agents.length > 1 ? 8.5 : 12)}rem)` }}
           aria-label="Skills por agente"
         >
           <colgroup>
             <col className="w-10" />
             <col />
             {agents.map((a) => (
-              <col key={a.id} className={agents.length > 1 ? "w-[7rem]" : "w-[12rem]"} />
+              <col key={a.id} className={agents.length > 1 ? "w-[8.5rem]" : "w-[12rem]"} />
             ))}
           </colgroup>
           <thead>
@@ -187,10 +187,11 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
                 Skill
               </th>
               {agents.map((a) => (
-                <th key={a.id} scope="col" className="matrix-head px-2 text-left">
+                <th key={a.id} scope="col" className="matrix-head px-2 text-left" title={a.writable ? a.name : `${a.name} (somente leitura)`}>
                   <span className="flex items-center gap-1.5">
                     <AgentIcon id={a.id} color={a.color} size="sm" />
-                    <span className="truncate text-fg">{a.name}</span>
+                    {/* full name, wrapping to two lines when the column is narrow (never cut) */}
+                    <span className="min-w-0 leading-tight text-fg [overflow-wrap:anywhere]">{a.name}</span>
                     {!a.writable && <Lock size={11} className="shrink-0 text-fg-3" aria-label="somente leitura" />}
                   </span>
                 </th>

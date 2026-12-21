@@ -107,3 +107,26 @@ export function verifyLines(verify: Record<string, VerifyResult> | undefined, ex
 
 /** Answer of POST /api/execute. */
 export type ExecResult = { journalId: string; status: 'done'; verify?: Record<string, VerifyResult> };
+
+export type ErrorCopy = { title: string; retry: 'Recarregar prévia' | 'Atualizar' | null };
+const UNDO_DIVERGED = 'Não dá para desfazer: os arquivos mudaram depois da operação';
+
+/**
+ * What the dialog says about an error, and whether it offers to plan again (`retry` is the button label).
+ * `phase` is where it happened. An execute error that is not kept in the dialog returns null: the operation ran
+ * and failed (rolled back, or failed while rolling back), and the server's message goes to an error toast.
+ */
+export function errorCopy(err: { status: number; code: string }, phase: 'plan' | 'execute'): ErrorCopy | null {
+  if (err.code === 'UNDO_DIVERGED') return { title: UNDO_DIVERGED, retry: null };
+  if (err.status === 409) return { title: 'Algo mudou no disco — recarregue', retry: 'Recarregar prévia' };
+  if (err.status === 0) {
+    return phase === 'execute'
+      ? { title: 'Não foi possível confirmar se a operação rodou; atualize para ver o estado atual', retry: 'Atualizar' }
+      : { title: 'Sem conexão com o Agent Hub', retry: 'Recarregar prévia' };
+  }
+  if (err.status === 423) return { title: 'Outra operação está em andamento', retry: 'Recarregar prévia' };
+  if (err.code === 'PLAN_NOT_FOUND') return { title: 'A prévia expirou', retry: 'Recarregar prévia' };
+  if (phase === 'execute') return null;
+  if (err.code === 'EXTERNAL_NEEDS_CONFIRM') return { title: 'Este arquivo fica num repositório', retry: null };
+  return { title: 'Não foi possível montar a prévia', retry: null };
+}

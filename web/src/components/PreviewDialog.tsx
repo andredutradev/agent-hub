@@ -19,7 +19,17 @@ import {
 } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ApiError, get, post } from '../api';
-import { describeRequest, groupSteps, tildePath, verifyLines, withConfirmExternal, type ExecResult, type StepGroupId } from '../preview';
+import {
+  describeRequest,
+  errorCopy,
+  groupSteps,
+  tildePath,
+  verifyLines,
+  withConfirmExternal,
+  type ErrorCopy,
+  type ExecResult,
+  type StepGroupId,
+} from '../preview';
 import type { Inventory, OpRequest, Plan, Step } from '../types';
 import { useToast } from './Toast';
 import { plural } from './ui';
@@ -82,7 +92,8 @@ export function PreviewProvider({ children }: { children: ReactNode }) {
           home={meta?.home ?? null}
           agentNames={meta?.agentNames ?? {}}
           onDone={current.opts.onDone}
-          onClose={() => setCurrent(null)}
+          // only this dialog's own close: a newer preview opened meanwhile stays open
+          onClose={() => setCurrent((c) => (c?.key === current.key ? null : c))}
         />
       )}
     </PreviewContext.Provider>
@@ -106,8 +117,6 @@ const STEP_ICON: Record<StepGroupId, LucideIcon> = {
 };
 
 const asApiError = (e: unknown) => (e instanceof ApiError ? e : new ApiError(0, 'UNKNOWN', (e as Error)?.message ?? String(e)));
-const isStale = (e: ApiError) => e.status === 409;
-const STALE_MESSAGE = 'Algo mudou no disco — recarregue';
 
 const isRequest = (v: unknown): v is OpRequest => typeof v === 'object' && v !== null && typeof (v as { op?: unknown }).op === 'string';
 
@@ -137,7 +146,16 @@ export function PreviewDialog({ requests, undoOf, home, agentNames = {}, onDone,
   const [attempt, setAttempt] = useState(0);
   const [phase, setPhase] = useState<Phase>('planning');
   const [plan, setPlan] = useState<Plan>();
-  const [error, setError] = useState<ApiError>();
+  const [error, setError] = useState<{ err: ApiError; copy: ErrorCopy }>();
+  // R23/I1: one execute at a time, results ignored once this dialog is gone, and the modal kept open while executing
+  const inFlight = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [confirmExternal, setConfirmExternal] = useState(false);
 
   // open as a modal; give the focus back where it was when closing
@@ -168,7 +186,8 @@ export function PreviewDialog({ requests, undoOf, home, agentNames = {}, onDone,
       },
       (e: unknown) => {
         if (!alive) return;
-        setError(asApiError(e));
+        const err = asApiError(e);
+        setError({ err, copy: errorCopy(err, 'plan')! });
         setPhase('error');
       },
     );
@@ -185,10 +204,12 @@ export function PreviewDialog({ requests, undoOf, home, agentNames = {}, onDone,
   const replan = () => setAttempt((n) => n + 1);
 
   const confirm = async () => {
-    if (!plan || phase !== 'ready') return;
+    if (!plan || phase !== 'ready' || inFlight.current) return;
+    inFlight.current = true;
     setPhase('executing');
     try {
       const res = await post<ExecResult>('/api/execute', { planId: plan.id });
+      if (!mounted.current) return;
       const lines = verifyLines(res.verify, plan.codexVerify);
       toast({
         kind: lines.some((l) => l.tone === 'warn') ? 'warn' : 'success',
@@ -199,16 +220,20 @@ export function PreviewDialog({ requests, undoOf, home, agentNames = {}, onDone,
       onDone?.(res);
       onClose();
     } catch (e) {
+      if (!mounted.current) return;
       const err = asApiError(e);
-      // the plan was used up: these can be planned again from here
-      if (isStale(err) || err.status === 423 || err.code === 'PLAN_NOT_FOUND' || err.status === 0) {
-        setError(err);
+      const copy = errorCopy(err, 'execute');
+      // stale, busy, expired, undo diverged, or outcome unknown (network): stays here, the plan was used up
+      if (copy) {
+        setError({ err, copy });
         setPhase('error');
         return;
       }
       // the operation ran and failed (rolled back, or failed while rolling back): the server says what happened
       toast({ kind: 'error', title: `${plan.title} — não concluído`, detail: err.message });
       onClose();
+    } finally {
+      inFlight.current = false;
     }
   };
 
@@ -233,8 +258,8 @@ export function PreviewDialog({ requests, undoOf, home, agentNames = {}, onDone,
   const groups = plan ? groupSteps(plan.steps) : [];
   const titleId = 'preview-title';
   const heading = plan ? plan.title : undoOf !== undefined ? 'Desfazer operação' : 'Prévia da operação';
-  const suggest = error && error.status === 422 && isRequest(error.suggest) ? error.suggest : undefined;
-  const needsExternal = error?.code === 'EXTERNAL_NEEDS_CONFIRM' && reqs !== undefined;
+  const suggest = error && error.err.status === 422 && isRequest(error.err.suggest) ? error.err.suggest : undefined;
+  const needsExternal = error?.err.code === 'EXTERNAL_NEEDS_CONFIRM' && reqs !== undefined;
   const canConfirm = phase === 'ready' && plan !== undefined && plan.steps.length > 0;
 
   return (
@@ -247,6 +272,12 @@ export function PreviewDialog({ requests, undoOf, home, agentNames = {}, onDone,
       onCancel={(e) => {
         e.preventDefault();
         close();
+      }}
+      // the browser may close a modal without a cancel event (CloseWatcher, e.g. a second Esc): never while
+      // executing (open it again), otherwise tell the provider so React and the DOM agree
+      onClose={() => {
+        if (inFlight.current) ref.current?.showModal();
+        else onClose();
       }}
       onKeyDown={onKeyDown}
     >
@@ -269,13 +300,13 @@ export function PreviewDialog({ requests, undoOf, home, agentNames = {}, onDone,
         {phase === 'planning' && <PlanSkeleton />}
 
         {error && (
-          <ErrorBlock error={error} home={home}>
-            {isStale(error) || error.code === 'PLAN_NOT_FOUND' || error.status === 423 || error.status === 0 ? (
+          <ErrorBlock error={error.err} title={error.copy.title} home={home}>
+            {error.copy.retry && (
               <button type="button" className="btn btn-outline mt-3" onClick={replan}>
                 <RotateCcw size={13} aria-hidden />
-                Recarregar prévia
+                {error.copy.retry}
               </button>
-            ) : null}
+            )}
             {suggest && (
               <button type="button" className="btn btn-outline mt-3" onClick={() => setReqs([suggest])}>
                 {describeRequest(suggest, agentNames)}
@@ -365,14 +396,7 @@ export function PreviewDialog({ requests, undoOf, home, agentNames = {}, onDone,
   );
 }
 
-function ErrorBlock({ error, home, children }: { error: ApiError; home: string | null; children?: ReactNode }) {
-  const title = isStale(error)
-    ? STALE_MESSAGE
-    : error.status === 423
-      ? 'Outra operação está em andamento'
-      : error.code === 'EXTERNAL_NEEDS_CONFIRM'
-        ? 'Este arquivo fica num repositório'
-        : 'Não foi possível montar a prévia';
+function ErrorBlock({ error, title, home, children }: { error: ApiError; title: string; home: string | null; children?: ReactNode }) {
   return (
     <div className="mb-4 flex items-start gap-2.5 rounded-lg border border-line bg-surface-2 px-3.5 py-3" role="alert">
       <CircleAlert size={15} className="mt-0.5 shrink-0 text-danger" aria-hidden />

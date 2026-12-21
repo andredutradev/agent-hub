@@ -6,6 +6,7 @@ import {
   filterSkills,
   groupByOrigin,
   hasSharedCopy,
+  normPath,
   removeTargets,
   skillOrigin,
   type MatrixFilter,
@@ -173,6 +174,20 @@ describe('removeTargets', () => {
   it('links that do not depend on another target go too (external, broken)', () => {
     expect(removeTargets(desk, agents)).toEqual(['e00000000001', 'e00000000002']);
     expect(removeTargets(broken, agents)).toEqual(['f00000000001']);
+  });
+  it('a link that differs only in case or Unicode form still depends on its target (same rule as the server)', () => {
+    const nfd = 'cafe\u0301';
+    const s = skill(
+      'Café',
+      [
+        copy('i00000000001', 'Café', 'shared', SHARED, { path: `${SHARED}/Caf\u00e9`, realPath: `${SHARED}/Caf\u00e9` }),
+        copy('i00000000002', 'Café', 'claude', CLAUDE, { isLink: true, linkTarget: `../../.agents/skills/${nfd}`, realPath: `${SHARED.toUpperCase()}/${nfd}` }),
+        copy('i00000000003', 'Café', 'codex', CODEX, { isLink: true, linkTarget: `${SHARED}/CAF\u00c9`, realPath: `${SHARED}/CAF\u00c9` }),
+      ],
+      {},
+    );
+    expect(removeTargets(s, agents)).toEqual(['i00000000001']);
+    expect(normPath(`/A/Cafe\u0301`)).toBe(normPath('/a/caf\u00e9'));
   });
   it('nothing in read-only, plugin or read-only-agent folders', () => {
     expect(removeTargets(brainstorm, agents)).toEqual([]);

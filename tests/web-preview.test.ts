@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Step } from '../server/ops/types.js';
-import { describeRequest, groupSteps, tildePath, verifyLines, withConfirmExternal } from '../web/src/preview.js';
+import { describeRequest, errorCopy, groupSteps, tildePath, verifyLines, withConfirmExternal } from '../web/src/preview.js';
 
 const H = '/Users/ana';
 
@@ -94,5 +94,35 @@ describe('verifyLines', () => {
   });
   it('no verify, no lines', () => {
     expect(verifyLines(undefined, undefined)).toEqual([]);
+  });
+});
+
+describe('errorCopy', () => {
+  const e = (status: number, code: string) => ({ status, code });
+  it('stale disk: reload the preview', () => {
+    expect(errorCopy(e(409, 'STALE'), 'plan')).toEqual({ title: 'Algo mudou no disco — recarregue', retry: 'Recarregar prévia' });
+    expect(errorCopy(e(409, 'STALE'), 'execute')).toEqual({ title: 'Algo mudou no disco — recarregue', retry: 'Recarregar prévia' });
+  });
+  it('undo diverged: its own copy, no retry', () => {
+    const want = { title: 'Não dá para desfazer: os arquivos mudaram depois da operação', retry: null };
+    expect(errorCopy(e(409, 'UNDO_DIVERGED'), 'plan')).toEqual(want);
+    expect(errorCopy(e(409, 'UNDO_DIVERGED'), 'execute')).toEqual(want);
+  });
+  it('network error during execute: outcome unknown, offer Atualizar', () => {
+    expect(errorCopy(e(0, 'NETWORK'), 'execute')).toEqual({
+      title: 'Não foi possível confirmar se a operação rodou; atualize para ver o estado atual',
+      retry: 'Atualizar',
+    });
+    expect(errorCopy(e(0, 'NETWORK'), 'plan')).toEqual({ title: 'Sem conexão com o Agent Hub', retry: 'Recarregar prévia' });
+  });
+  it('busy, expired plan, external confirmation and plan refusals', () => {
+    expect(errorCopy(e(423, 'BUSY'), 'execute')).toEqual({ title: 'Outra operação está em andamento', retry: 'Recarregar prévia' });
+    expect(errorCopy(e(404, 'PLAN_NOT_FOUND'), 'execute')).toEqual({ title: 'A prévia expirou', retry: 'Recarregar prévia' });
+    expect(errorCopy(e(422, 'EXTERNAL_NEEDS_CONFIRM'), 'plan')).toEqual({ title: 'Este arquivo fica num repositório', retry: null });
+    expect(errorCopy(e(422, 'NOT_SHARED'), 'plan')).toEqual({ title: 'Não foi possível montar a prévia', retry: null });
+  });
+  it('an execute failure that ran and rolled back is not kept in the dialog (null: toast it)', () => {
+    expect(errorCopy(e(422, 'STEP_FAILED'), 'execute')).toBeNull();
+    expect(errorCopy(e(500, 'INTERNAL'), 'execute')).toBeNull();
   });
 });

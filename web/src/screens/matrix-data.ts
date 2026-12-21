@@ -101,13 +101,17 @@ export function groupByOrigin(skills: Skill[]): OriginGroup[] {
 const ownerWritable = (c: SkillCopy, agents: AgentInfo[]) =>
   c.root.owner === 'shared' || agents.some((a) => a.id === c.root.owner && a.writable);
 
+/** Path comparison of the server (planLinks `samePath`): NFC and lower case, since macOS volumes ignore both. */
+export const normPath = (p: string) => p.normalize('NFC').toLowerCase();
+const samePath = (a: string | null, b: string | null) => a !== null && b !== null && normPath(a) === normPath(b);
+
 /** Same rule as the server: a link depends on a folder it resolves to, or on the link it points at. */
 function dependsOn(c: SkillCopy, t: SkillCopy): boolean {
   if (!c.isLink || c.id === t.id) return false;
-  if (!t.isLink) return c.realPath !== null && c.realPath === t.realPath;
+  if (!t.isLink) return samePath(c.realPath, t.realPath);
   if (c.linkTarget === undefined) return false;
   const dir = c.path.slice(0, c.path.lastIndexOf('/')) || '/';
-  return resolvePosix(dir, c.linkTarget) === t.path;
+  return samePath(resolvePosix(dir, c.linkTarget), t.path);
 }
 
 /**
