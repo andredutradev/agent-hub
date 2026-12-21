@@ -144,6 +144,59 @@ describe('TrashStore', () => {
     expect(e!.items[0]!.capped).toBe(true);
     expect(e!.items[0]!.size).toBeLessThan(60);
   });
+  it('listWithSizes caches finished entries by id (no second walk) and forgets them on restore and empty', async () => {
+    const { home, ctx } = await setup({ '~/s/a/x': 'abc', '~/s/b': 'bb' });
+    const walked: string[] = [];
+    const t = new TrashStore({ ...ctx, now: when }, { onSizeWalk: (p) => walked.push(p) });
+    const { entryId } = await t.put([join(home, 's/a')], 'remove');
+    expect((await t.listWithSizes())[0]!.items[0]!.size).toBe(3);
+    const first = walked.length;
+    expect(first).toBeGreaterThan(0);
+    expect((await t.listWithSizes())[0]!.items[0]!.size).toBe(3);
+    expect(walked.length).toBe(first);
+    await t.restore(entryId);
+    // same second, same op: the new entry gets the same id and must be measured again
+    await t.put([join(home, 's/b')], 'remove');
+    expect((await t.listWithSizes())[0]!.items[0]!.size).toBe(2);
+    expect(walked.length).toBeGreaterThan(first);
+  });
+  it('listWithSizes does not cache a partial entry', async () => {
+    const { home, ctx } = await setup({ '~/s/a': 'abc' });
+    const walked: string[] = [];
+    const t = new TrashStore({ ...ctx, now: when }, { onSizeWalk: (p) => walked.push(p) });
+    const { entryId } = await t.put([join(home, 's/a')], 'remove');
+    const mf = join(ctx.hubDir, 'trash', entryId, 'manifest.json');
+    await writeFile(mf, JSON.stringify({ ...JSON.parse(await readFile(mf, 'utf8')), status: 'partial' }));
+    await t.listWithSizes();
+    const n = walked.length;
+    await t.listWithSizes();
+    expect(walked.length).toBeGreaterThan(n);
+  });
+  it('listWithSizes shares one budget per call: past it, items are capped and not cached', async () => {
+    const files: Record<string, string> = {};
+    for (let i = 0; i < 6; i++) files[`~/s/d${i}/f`] = 'ab';
+    const { home, ctx } = await setup(files);
+    const t = new TrashStore({ ...ctx, now: when }, { sizeBudget: 5 });
+    for (let i = 0; i < 6; i++) await t.put([join(home, `s/d${i}`)], `op${i}`);
+    const list = await t.listWithSizes();
+    const capped = list.flatMap((e) => e.items).filter((i) => i.capped);
+    expect(capped.length).toBeGreaterThan(0);
+    expect(list.flatMap((e) => e.items).filter((i) => !i.capped).length).toBeGreaterThan(0);
+  });
+  it('listWithSizes never walks a manifest item outside <trash>/<entryId>/items (size unknown)', async () => {
+    const { home, ctx } = await setup({ '~/s/a': 'abc', '~/secret/big': 'x'.repeat(500) });
+    const walked: string[] = [];
+    const t = new TrashStore({ ...ctx, now: when }, { onSizeWalk: (p) => walked.push(p) });
+    const { entryId } = await t.put([join(home, 's/a')], 'remove');
+    const mf = join(ctx.hubDir, 'trash', entryId, 'manifest.json');
+    const m = JSON.parse(await readFile(mf, 'utf8'));
+    m.items.push({ from: join(home, 'x'), to: join(home, 'secret'), kind: 'dir' });
+    m.items.push({ from: join(home, 'y'), to: join(ctx.hubDir, 'trash', entryId, 'items', '..', '..', '..', '..', 'secret'), kind: 'dir' });
+    await writeFile(mf, JSON.stringify(m));
+    const [e] = await t.listWithSizes();
+    expect(e!.items.map((i) => i.size)).toEqual([3, null, null]);
+    expect(walked.some((p) => p.includes('secret'))).toBe(false);
+  });
 });
 
 describe('TrashStore safety', () => {
@@ -185,6 +238,15 @@ describe('TrashStore safety', () => {
     await expect(new TrashStore(ctx).empty('esvaziar')).rejects.toThrow();
     expect(await readFile(join(home, 'victim/keep'), 'utf8')).toBe('k');
     expect(await readFile(join(home, 'victim/20261221-153005-x/manifest.json'), 'utf8')).toBe('{}');
+  });
+  it('empty with entry ids deletes only those (unknown ids ignored) and keeps the rest', async () => {
+    const { home, ctx } = await setup({ '~/s/a': 'a', '~/s/b': 'b' });
+    const t = new TrashStore({ ...ctx, now: () => new Date(2026, 11, 21, 15, 30, 5) });
+    const a = await t.put([join(home, 's/a')], 'one');
+    const b = await t.put([join(home, 's/b')], 'two');
+    expect(await t.empty('esvaziar', [a.entryId, '20991231-000000-nope'])).toBe(1);
+    expect((await t.list()).map((e) => e.entryId)).toEqual([b.entryId]);
+    expect(await readFile(join(ctx.hubDir, 'trash', b.entryId, 'items', '1-b'), 'utf8')).toBe('b');
   });
   it('empty unlinks symlink children, skips non-entries, never touches link targets', async () => {
     const { home, ctx } = await setup({ '~/out/f': 'f', '~/a': 'a' });

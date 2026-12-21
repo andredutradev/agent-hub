@@ -1,26 +1,33 @@
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, unlink } from 'node:fs/promises';
-import { basename, dirname, join, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import type { Ctx } from '../ctx.js';
 import { hashDir, hashFile } from '../discovery/hash.js';
 import { writeFileAtomic } from './atomic.js';
 
 export type TrashItem = { from: string; to: string; kind: 'dir' | 'file' | 'link'; hash?: string };
 export type TrashEntry = { entryId: string; op: string; createdAt: string; items: TrashItem[]; status?: 'partial' };
-/** What GET /api/trash shows: each item with its size in bytes (`capped`: counting stopped at the limit). */
-export type SizedTrashItem = TrashItem & { size: number; capped?: true };
+/**
+ * What GET /api/trash shows: each item with its size in bytes. `capped`: counting stopped (huge folder or the
+ * call's budget ran out), so `size` is a lower bound. `size: null`: unknown (the manifest points outside its entry).
+ */
+export type SizedTrashItem = TrashItem & { size: number | null; capped?: true };
 export type TrashEntryView = Omit<TrashEntry, 'items'> & { items: SizedTrashItem[] };
 
 /** Most filesystem entries counted per item: a huge folder (node_modules) never stalls the list. */
 export const SIZE_LIMIT = 20_000;
+/** Most filesystem entries counted per listWithSizes call, across all entries not in the cache. */
+export const SIZE_BUDGET = 50_000;
 
-/** Bytes under `p`, by lstat: links count their own size and are never followed. */
-async function sizeOf(p: string, limit: number): Promise<{ size: number; capped: boolean }> {
+/** Bytes under `p`, by lstat: links count their own size and are never followed. `budget.left` is shared. */
+async function sizeOf(p: string, limit: number, budget: { left: number }): Promise<{ size: number; capped: boolean; byBudget: boolean }> {
   let size = 0;
   let seen = 0;
   const stack = [p];
   while (stack.length) {
     const cur = stack.pop()!;
-    if (++seen > limit) return { size, capped: true };
+    if (budget.left <= 0) return { size, capped: true, byBudget: true };
+    if (++seen > limit) return { size, capped: true, byBudget: false };
+    budget.left--;
     const st = await lstat(cur).catch(() => null);
     if (!st) continue;
     if (st.isDirectory()) {
@@ -28,7 +35,7 @@ async function sizeOf(p: string, limit: number): Promise<{ size: number; capped:
       for (const n of names) stack.push(join(cur, n));
     } else size += st.size;
   }
-  return { size, capped: false };
+  return { size, capped: false, byBudget: false };
 }
 
 const pad = (n: number, w = 2) => String(n).padStart(w, '0');
@@ -63,8 +70,11 @@ const ENTRY_RE = /^\d{8}-\d{6}-[a-z0-9-]+$/;
 export class TrashStore {
   constructor(
     private ctx: Ctx,
-    private deps: { rename?: Rename; sizeLimit?: number } = {},
+    private deps: { rename?: Rename; sizeLimit?: number; sizeBudget?: number; onSizeWalk?: (path: string) => void } = {},
   ) {}
+
+  /** Sizes of finished entries, by entry id + creation time (an id can come back after a restore). */
+  private readonly sizeCache = new Map<string, SizedTrashItem[]>();
 
   private get rename(): Rename {
     return this.deps.rename ?? rename;
@@ -174,19 +184,64 @@ export class TrashStore {
     return out;
   }
 
-  /** list() plus the size of each item (only for display: planning and restoring use list()). */
+  /**
+   * list() plus the size of each item (only for display: planning and restoring use list()). Finished entries
+   * are measured once and cached; one call walks at most `SIZE_BUDGET` filesystem entries in all.
+   */
   async listWithSizes(): Promise<TrashEntryView[]> {
     const limit = this.deps.sizeLimit ?? SIZE_LIMIT;
+    const budget = { left: this.deps.sizeBudget ?? SIZE_BUDGET };
+    let realTrash: string | null = null;
+    try {
+      realTrash = await realpath(this.dir);
+    } catch {
+      /* no trash dir: nothing listed anyway */
+    }
+    const entries = await this.list();
+    const live = new Set<string>();
     const out: TrashEntryView[] = [];
-    for (const e of await this.list()) {
+    for (const e of entries) {
+      const key = `${e.entryId}|${e.createdAt}`;
+      live.add(key);
+      const cached = this.sizeCache.get(key);
+      if (cached) {
+        out.push({ ...e, items: cached });
+        continue;
+      }
       const items: SizedTrashItem[] = [];
+      let complete = e.status !== 'partial';
+      const itemsDir = realTrash === null ? null : await this.realItemsDir(realTrash, e.entryId);
       for (const it of e.items) {
-        const { size, capped } = await sizeOf(it.to, limit);
+        // a tampered manifest must not make the panel walk anything outside its own entry
+        if (itemsDir === null || dirname(resolve(it.to)) !== itemsDir) {
+          items.push({ ...it, size: null });
+          continue;
+        }
+        this.deps.onSizeWalk?.(it.to);
+        const { size, capped, byBudget } = await sizeOf(it.to, limit, budget);
+        if (byBudget) complete = false;
         items.push(capped ? { ...it, size, capped: true } : { ...it, size });
       }
+      if (complete) this.sizeCache.set(key, items);
       out.push({ ...e, items });
     }
+    for (const k of this.sizeCache.keys()) if (!live.has(k)) this.sizeCache.delete(k);
     return out;
+  }
+
+  /** `<trash>/<entryId>/items` when it is a real folder right there (no link on the way), else null. */
+  private async realItemsDir(realTrash: string, entryId: string): Promise<string | null> {
+    if (!/^[A-Za-z0-9-]+$/.test(entryId)) return null;
+    const want = join(realTrash, entryId, 'items');
+    try {
+      return (await realpath(join(this.dir, entryId, 'items'))) === want ? join(this.dir, entryId, 'items') : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private forgetSizes(entryId?: string): void {
+    for (const k of this.sizeCache.keys()) if (entryId === undefined || k.startsWith(`${entryId}|`)) this.sizeCache.delete(k);
   }
 
   async restore(entryId: string): Promise<{ from: string; to: string }[]> {
@@ -220,6 +275,7 @@ export class TrashStore {
       (err as NodeJS.ErrnoException).code = (e as NodeJS.ErrnoException).code;
       throw err;
     }
+    this.forgetSizes(entryId);
     const entryDir = join(this.dir, entryId);
     await unlink(join(entryDir, 'manifest.json'));
     await rmdir(join(entryDir, 'items')).catch(() => {});
@@ -227,9 +283,14 @@ export class TrashStore {
     return entry.items.map(({ to, from }) => ({ from: to, to: from }));
   }
 
-  /** The only recursive delete in the app. Needs the literal confirmation 'esvaziar'. */
-  async empty(confirm: string): Promise<number> {
+  /**
+   * The only recursive delete in the app. Needs the literal confirmation 'esvaziar'. With `only`, deletes just
+   * those entry ids (what the person saw); unknown ids are ignored and every other entry stays.
+   */
+  async empty(confirm: string, only?: readonly string[]): Promise<number> {
     if (confirm !== 'esvaziar') throw new Error("confirmação inválida: digite 'esvaziar'");
+    const wanted = only === undefined ? null : new Set(only);
+    this.forgetSizes();
     let hubSt, trashSt;
     try {
       hubSt = await lstat(this.ctx.hubDir);
@@ -245,6 +306,7 @@ export class TrashStore {
     let count = 0;
     for (const name of await readdir(root)) {
       if (!ENTRY_RE.test(name)) continue;
+      if (wanted !== null && !wanted.has(name)) continue;
       const p = join(root, name);
       const st = await lstat(p);
       if (st.isSymbolicLink()) {

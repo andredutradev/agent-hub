@@ -48,6 +48,7 @@ import {
   type Availability,
   type CopyActions,
 } from './skill-data';
+import { formatBytes } from './maint-data';
 
 // ---------- selection (kept with the screen, in sessionStorage) ----------
 
@@ -391,11 +392,6 @@ const FM_ERRORS: Record<string, string> = {
 };
 const fmError = (e: string) => FM_ERRORS[e] ?? e;
 
-export function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} KB`;
-  return `${(n / 1024 / 1024).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} MB`;
-}
 
 // ---------- actions ----------
 

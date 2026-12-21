@@ -75,26 +75,37 @@ function Shell() {
         <Sidebar current={screen} onNavigate={navigate} live={live} theme={theme} onToggleTheme={toggleTheme} />
         <main id="main" tabIndex={-1} className="min-w-0 flex-1 outline-none">
           <div key={screen} className="screen-enter mx-auto w-full max-w-[1240px] px-5 pt-7 pb-12 md:px-8">
-            {screen === 'overview' ? (
-              <Overview />
-            ) : screen === 'skills' ? (
-              <Matrix />
-            ) : screen === 'instructions' ? (
-              <Instructions />
-            ) : screen === 'plugins' ? (
-              <Plugins />
-            ) : screen === 'health' ? (
-              <Health />
-            ) : screen === 'history' ? (
-              <History />
-            ) : (
-              <Trash />
-            )}
+            <ScreenView id={screen} />
           </div>
         </main>
       </div>
     </NavContext.Provider>
   );
+}
+
+/** Exhaustive: a new ScreenId without a screen here fails to compile; an unknown value at runtime shows the overview. */
+function ScreenView({ id }: { id: ScreenId }) {
+  switch (id) {
+    case 'overview':
+      return <Overview />;
+    case 'skills':
+      return <Matrix />;
+    case 'instructions':
+      return <Instructions />;
+    case 'plugins':
+      return <Plugins />;
+    case 'health':
+      return <Health />;
+    case 'history':
+      return <History />;
+    case 'trash':
+      return <Trash />;
+    default: {
+      const never: never = id;
+      void never;
+      return <Overview />;
+    }
+  }
 }
 
 /** Without the token (first load without #token=, a reload, or a server restart) nothing else can work. */

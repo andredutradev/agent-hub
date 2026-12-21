@@ -8,6 +8,27 @@ import { normPath } from './matrix-data';
 
 // ---------- Lixeira ----------
 
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} KB`;
+  return `${(n / 1024 / 1024).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} MB`;
+}
+
+/** A size as shown: bytes, "mais de …" when counting stopped, or unknown (null). */
+export function sizeText(t: { bytes: number | null; capped: boolean }): string {
+  if (t.bytes === null) return 'tamanho desconhecido';
+  return t.capped ? `mais de ${formatBytes(t.bytes)}` : formatBytes(t.bytes);
+}
+
+const count = (n: number, one: string, many: string) => `${n.toLocaleString('pt-BR')} ${n === 1 ? one : many}`;
+
+/** The toast after Esvaziar: what was deleted, and what arrived after the dialog opened and stayed. */
+export function emptyOutcome(r: { removed: number; skipped: number }): { title: string; detail: string } {
+  const gone = `${count(r.removed, 'entrada apagada', 'entradas apagadas')} para sempre.`;
+  const kept = r.skipped > 0 ? ` ${count(r.skipped, 'item novo ficou', 'itens novos ficaram')} na Lixeira.` : '';
+  return { title: 'Lixeira esvaziada', detail: gone + kept };
+}
+
 /** The word that unlocks "Esvaziar Lixeira", the only permanent deletion of the app. */
 export const EMPTY_WORD = 'esvaziar';
 
@@ -28,7 +49,7 @@ export type TrashTotals = {
   capped: boolean;
 };
 
-/** What "Esvaziar" would delete. `capped`: some folder was too big to count whole, so bytes is a lower bound. */
+/** What "Esvaziar" would delete. `capped`: some size was cut short or unknown, so bytes is a lower bound. */
 export function trashTotals(entries: TrashEntryView[]): TrashTotals {
   let items = 0;
   let bytes = 0;
@@ -36,8 +57,8 @@ export function trashTotals(entries: TrashEntryView[]): TrashTotals {
   for (const e of entries) {
     for (const it of e.items) {
       items++;
-      bytes += it.size;
-      if (it.capped) capped = true;
+      bytes += it.size ?? 0;
+      if (it.capped || it.size === null) capped = true;
     }
   }
   return { entries: entries.length, items, bytes, capped };

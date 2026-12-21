@@ -319,13 +319,25 @@ export function registerApi(app: FastifyInstance, d: ApiDeps): void {
 
   app.get('/api/trash', async () => d.trash.listWithSizes());
 
-  app.post<{ Body: { confirm: string } }>(
+  app.post<{ Body: { confirm: string; entryIds: string[] } }>(
     '/api/trash/empty',
-    { schema: { body: obj({ confirm: str(64) }) } },
+    {
+      schema: {
+        body: obj({
+          confirm: str(64),
+          // R28: only the entries the person saw in the dialog; anything that arrived later stays
+          entryIds: { type: 'array', maxItems: 10_000, items: str(128, { pattern: '^[A-Za-z0-9-]+$' }) },
+        }),
+      },
+    },
     async (req) => {
       if (req.body.confirm !== 'esvaziar') throw new HttpError(400, 'INVALID_INPUT', "para esvaziar a Lixeira, digite 'esvaziar'");
       // R19: an execute that fails may still restore from the trash: never empty it meanwhile
-      return { removed: await withExecLock(() => d.trash.empty(req.body.confirm)) };
+      return withExecLock(async () => {
+        const removed = await d.trash.empty(req.body.confirm, req.body.entryIds);
+        const skipped = (await d.trash.list()).reduce((n, e) => n + e.items.length, 0);
+        return { removed, skipped };
+      });
     },
   );
 

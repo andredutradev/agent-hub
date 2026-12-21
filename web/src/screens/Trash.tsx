@@ -7,8 +7,7 @@ import { EmptyState, ErrorState, ScreenHeader, Tag, fullDate, plural, relativeTi
 import { tildePath } from '../preview';
 import type { Inventory, TrashEntryView, TrashItem } from '../types';
 import { useApi } from '../useApi';
-import { EMPTY_WORD, canEmpty, humanOp, sortTrash, trashTotals, type TrashTotals } from './maint-data';
-import { formatBytes } from './SkillDetail';
+import { EMPTY_WORD, canEmpty, emptyOutcome, humanOp, sizeText, sortTrash, trashTotals } from './maint-data';
 
 const loadTrash = async () => sortTrash(await get<TrashEntryView[]>('/api/trash'));
 const loadInv = () => get<Inventory>('/api/inventory');
@@ -19,7 +18,7 @@ const KIND_ICON: Record<TrashItem['kind'], { icon: LucideIcon; label: string }> 
   link: { icon: Link2, label: 'link' },
 };
 
-const bytesText = (t: { bytes: number; capped: boolean }) => (t.capped ? `mais de ${formatBytes(t.bytes)}` : formatBytes(t.bytes));
+const bytesText = sizeText;
 
 /** What the panel sent to the trash, with a way back (Restaurar) and the one permanent deletion (Esvaziar). */
 export function Trash() {
@@ -28,7 +27,8 @@ export function Trash() {
   // only for the home (paths with ~): it does not change, so no live reload
   const meta = useApi(loadInv, { live: false });
   const preview = usePreview();
-  const [emptying, setEmptying] = useState(false);
+  // the dialog works on the list as it was when opened: only those entries are deleted
+  const [emptying, setEmptying] = useState<TrashEntryView[] | null>(null);
   useEffect(() => {
     if (meta.data) preview.setMeta(meta.data);
   }, [meta.data, preview]);
@@ -44,7 +44,7 @@ export function Trash() {
       className="btn btn-danger"
       aria-disabled={!trash.data || isEmpty}
       title={isEmpty ? 'A Lixeira está vazia' : 'Apagar para sempre tudo o que está na Lixeira'}
-      onClick={() => trash.data && !isEmpty && setEmptying(true)}
+      onClick={() => trash.data && !isEmpty && setEmptying(entries)}
     >
       <Trash2 size={13} aria-hidden />
       Esvaziar Lixeira
@@ -106,7 +106,7 @@ export function Trash() {
           </ul>
         )}
       </section>
-      {emptying && <EmptyTrashDialog entries={entries} totals={totals} home={home} onClose={() => setEmptying(false)} onDone={trash.reload} />}
+      {emptying && <EmptyTrashDialog entries={emptying} home={home} onClose={() => setEmptying(null)} onDone={trash.reload} />}
     </>
   );
 }
@@ -163,13 +163,12 @@ function TrashRow({ entry, home, onRestore }: { entry: TrashEntryView; home: str
  */
 function EmptyTrashDialog({
   entries,
-  totals,
   home,
   onClose,
   onDone,
 }: {
+  /** frozen when the dialog opened: a live reload never changes what the person is confirming */
   entries: TrashEntryView[];
-  totals: TrashTotals;
   home: string | null;
   onClose: () => void;
   onDone: () => void;
@@ -182,6 +181,7 @@ function EmptyTrashDialog({
   const runningRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const id = useId();
+  const totals = trashTotals(entries);
 
   // showModal() focuses the first focusable element (the list): the word field comes first
   useEffect(() => {
@@ -198,14 +198,11 @@ function EmptyTrashDialog({
     setRunning(true);
     setError(null);
     try {
-      const { removed } = await post<{ removed: number }>('/api/trash/empty', {
+      const r = await post<{ removed: number; skipped: number }>('/api/trash/empty', {
         confirm: typed.trim(),
+        entryIds: entries.map((e) => e.entryId),
       });
-      toast({
-        kind: 'success',
-        title: 'Lixeira esvaziada',
-        detail: `${plural(removed, 'entrada apagada', 'entradas apagadas')} para sempre.`,
-      });
+      toast({ kind: 'success', ...emptyOutcome(r) });
       onDone();
       runningRef.current = false;
       ref.current?.close();

@@ -7,6 +7,7 @@ import type { FastifyInstance, InjectOptions } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp, startServer } from '../server/app.js';
 import { buildInventory } from '../server/discovery/inventory.js';
+import { TrashStore } from '../server/fsops/trash.js';
 import { withExecLock } from '../server/ops/executor.js';
 import { makeFakeHome } from './helpers/fakeHome.js';
 
@@ -453,6 +454,21 @@ describe('routes', () => {
     expect(await readFile(p('.codex/config.toml'), 'utf8')).toContain(SECRET);
   });
 
+  it('trash empty deletes only the entry ids it was sent; the rest stays and is counted', async () => {
+    const { app, ctx, p } = await setup();
+    await writeFile(p('a.txt'), 'a');
+    await mkdir(p('d'));
+    await writeFile(p('d/x'), 'x');
+    await writeFile(p('d/y'), 'y');
+    const t = new TrashStore(ctx);
+    const shown = await t.put([p('a.txt')], 'shown');
+    await t.put([p('d/x'), p('d/y')], 'arrived-later');
+    const r = await post(app, '/api/trash/empty', { confirm: 'esvaziar', entryIds: [shown.entryId] });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toEqual({ removed: 1, skipped: 2 });
+    expect((await t.list()).map((e) => e.op)).toEqual(['arrived-later']);
+  });
+
   it('trash list and empty (needs the literal confirmation)', async () => {
     const { app } = await setup();
     expect((await req(app, { url: '/api/trash' })).json()).toEqual([]);
@@ -461,14 +477,17 @@ describe('routes', () => {
     // R19: never while an execute runs (its rollback may need what is in the trash)
     let release!: () => void;
     const held = withExecLock(() => new Promise<void>((r) => (release = r)));
-    const busy = await post(app, '/api/trash/empty', { confirm: 'esvaziar' });
+    const busy = await post(app, '/api/trash/empty', { confirm: 'esvaziar', entryIds: [] });
     release();
     await held;
     expect(busy.statusCode).toBe(423);
     expect(busy.json().error).toBe('BUSY');
-    const ok = await post(app, '/api/trash/empty', { confirm: 'esvaziar' });
+    const ok = await post(app, '/api/trash/empty', { confirm: 'esvaziar', entryIds: [] });
     expect(ok.statusCode).toBe(200);
-    expect(ok.json()).toEqual({ removed: 0 });
+    expect(ok.json()).toEqual({ removed: 0, skipped: 0 });
+    // entryIds is required and checked
+    expect((await post(app, '/api/trash/empty', { confirm: 'esvaziar' })).statusCode).toBe(400);
+    expect((await post(app, '/api/trash/empty', { confirm: 'esvaziar', entryIds: ['../x'] })).statusCode).toBe(400);
   });
 });
 

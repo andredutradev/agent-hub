@@ -5,6 +5,8 @@ import type { TrashEntryView } from '../server/fsops/trash.js';
 import {
   EMPTY_WORD,
   canEmpty,
+  emptyOutcome,
+  sizeText,
   groupBySeverity,
   healthTarget,
   humanOp,
@@ -188,6 +190,23 @@ describe('trash', () => {
       e('20261221-090000-b-2', '2026-12-21T09:00:00.000Z', [1]),
     ];
     expect(sortTrash(list).map((x) => x.entryId)).toEqual(['20261221-090000-b-2', '20261221-090000-b', '20261220-090000-a']);
+  });
+  it('trashTotals: an unknown size (null) counts as 0 and makes the total a lower bound', () => {
+    const unknown: TrashEntryView = { entryId: 'u', op: 'x', createdAt: '', items: [{ from: '/a', to: '/t', kind: 'dir', size: null }] };
+    expect(trashTotals([e('a', '', [10]), unknown])).toEqual({ entries: 2, items: 2, bytes: 10, capped: true });
+  });
+  it('sizeText: bytes, lower bound or unknown', () => {
+    expect(sizeText({ bytes: 2048, capped: false })).toBe('2 KB');
+    expect(sizeText({ bytes: 10, capped: true })).toBe('mais de 10 B');
+    expect(sizeText({ bytes: null, capped: false })).toBe('tamanho desconhecido');
+  });
+  it('emptyOutcome: what the toast says after Esvaziar', () => {
+    expect(emptyOutcome({ removed: 3, skipped: 0 })).toEqual({ title: 'Lixeira esvaziada', detail: '3 entradas apagadas para sempre.' });
+    expect(emptyOutcome({ removed: 1, skipped: 2 })).toEqual({
+      title: 'Lixeira esvaziada',
+      detail: '1 entrada apagada para sempre. 2 itens novos ficaram na Lixeira.',
+    });
+    expect(emptyOutcome({ removed: 1, skipped: 1 }).detail).toBe('1 entrada apagada para sempre. 1 item novo ficou na Lixeira.');
   });
   it('trashTotals: entries, items, bytes and whether any size is a lower bound', () => {
     expect(trashTotals([])).toEqual({
