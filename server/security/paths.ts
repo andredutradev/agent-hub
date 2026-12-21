@@ -186,8 +186,11 @@ export class PathPolicy {
     throw new PolicyError('OUTSIDE_ROOTS', `fora das pastas permitidas: ${p}`);
   }
 
-  /** Validates the link itself (real parent + basename); never follows the final component. */
-  async assertLinkPath(p: string): Promise<string> {
+  /**
+   * Validates the link itself (real parent + basename); never follows the final component.
+   * `skipKindCheck` only checks the location (for a dry pass where an earlier step may still move a folder away).
+   */
+  async assertLinkPath(p: string, o: { skipKindCheck?: boolean } = {}): Promise<string> {
     const lex = clean(p);
     const base = basename(lex);
     if (!base || lex === dirname(lex)) throw new PolicyError('INVALID_PATH', `caminho inválido: ${p}`);
@@ -197,6 +200,7 @@ export class PathPolicy {
       this.linkRoots.some((l) => same(l, cand)) ||
       this.write.some((r) => !r.file && inside(r.real, cand) && !same(cand, r.real));
     if (!allowed) throw new PolicyError('OUTSIDE_ROOTS', `fora das pastas permitidas: ${p}`);
+    if (o.skipKindCheck) return cand;
     let st;
     try {
       st = lstatSync(cand);

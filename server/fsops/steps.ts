@@ -1,0 +1,287 @@
+import { cp, lstat, mkdir, readFile, readlink, realpath, rename, rmdir, symlink, unlink } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import type { Ctx } from '../ctx.js';
+import { hashDir, hashFile } from '../discovery/hash.js';
+import type { Step } from '../ops/types.js';
+import { PolicyError, type PathPolicy } from '../security/paths.js';
+import { writeFileAtomic } from './atomic.js';
+import type { JournalStore, StoredStep } from './journal.js';
+import { CrossVolumeError, type TrashStore } from './trash.js';
+
+export type ExecCode = 'STALE' | 'BUSY' | 'NOT_A_LINK' | 'UNDO_DIVERGED' | 'EXISTS' | 'STEP_FAILED';
+
+export class ExecError extends Error {
+  readonly code: ExecCode;
+  readonly paths?: string[];
+  constructor(code: ExecCode, message: string, o: { paths?: string[]; cause?: unknown } = {}) {
+    super(message, o.cause === undefined ? undefined : { cause: o.cause });
+    this.name = 'ExecError';
+    this.code = code;
+    if (o.paths) this.paths = o.paths;
+  }
+}
+
+export type StepDeps = {
+  policy: PathPolicy;
+  trash: TrashStore;
+  journal: JournalStore;
+  journalId: string;
+  /** Label of the trash entries this step creates (R10: the plan title). */
+  opLabel: string;
+};
+
+export type StepResult = {
+  /** Undo as plain steps (a writeFile undo carries the backup content). */
+  undo: Step[];
+  /** Undo as stored in the journal: a writeFile undo points to the backup instead of carrying content. */
+  journalUndo: StoredStep[];
+  after: Record<string, string>;
+};
+
+const lst = (p: string) => lstat(p).catch(() => null);
+
+/** 'absent' | 'link:<readlink>' | 'file:<sha256>' | 'dir:<hashDir>' (never follows the last component). */
+async function fp(p: string): Promise<string> {
+  const st = await lst(p);
+  if (!st) return 'absent';
+  if (st.isSymbolicLink()) return `link:${await readlink(p)}`;
+  if (st.isDirectory()) return `dir:${await hashDir(p)}`;
+  if (st.isFile()) return `file:${await hashFile(p)}`;
+  return 'other';
+}
+
+export async function fingerprint(paths: string[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const p of paths) out[p] = await fp(p);
+  return out;
+}
+
+const isLink = async (p: string) => (await lst(p))?.isSymbolicLink() ?? false;
+
+async function mustNotExist(p: string): Promise<void> {
+  if (await lst(p)) throw new ExecError('EXISTS', `o destino já existe: ${p}`, { paths: [p] });
+}
+
+async function parentMustExist(p: string): Promise<void> {
+  if (!(await lst(dirname(p)))?.isDirectory())
+    throw new ExecError('STEP_FAILED', `a pasta de destino não existe: ${dirname(p)}`, { paths: [p] });
+}
+
+/** A path that may be a link: the link itself is checked and acted on (R3), otherwise its real path. */
+async function linkOrWritable(policy: PathPolicy, p: string): Promise<string> {
+  return (await isLink(p)) ? policy.assertLinkPath(p) : policy.assertWritable(p);
+}
+
+/** Copy source: writable, or anything readable inside a known root (a plugin skill, for example). */
+async function readableSource(policy: PathPolicy, from: string): Promise<string | null> {
+  try {
+    return await policy.assertWritable(from);
+  } catch (e) {
+    if (!(e instanceof PolicyError)) throw e;
+    let real: string | null = null;
+    try {
+      real = await realpath(from);
+    } catch {
+      /* missing (yet) */
+    }
+    if (policy.isInsideKnownRoot(from) || (real !== null && policy.isInsideKnownRoot(real))) return real;
+    throw e;
+  }
+}
+
+/** Policy-only check of one step, with no side effects. Run for every step before any is applied. */
+export async function validateStep(step: Step, policy: PathPolicy, trash: TrashStore): Promise<void> {
+  switch (step.kind) {
+    case 'mkdir':
+    case 'rmdir':
+      await policy.assertWritable(step.path);
+      return;
+    case 'writeFile':
+      await policy.assertWritable(step.path, { allowExternal: step.allowExternal });
+      return;
+    case 'symlink':
+    case 'unlink':
+      // an earlier step may still move a folder away from the link path: only the location is checked here
+      await policy.assertLinkPath(step.link, { skipKindCheck: true });
+      return;
+    case 'move':
+      await anyOf(policy, step.from);
+      await policy.assertWritable(step.to);
+      return;
+    case 'copyDir':
+      await readableSource(policy, step.from);
+      await policy.assertWritable(step.to);
+      return;
+    case 'trash':
+      await anyOf(policy, step.path);
+      return;
+    case 'restoreTrash': {
+      const entry = (await trash.list()).find((x) => x.entryId === step.entryId);
+      if (!entry) throw new ExecError('STEP_FAILED', `entrada da lixeira não encontrada: ${step.entryId}`);
+      for (const it of entry.items) {
+        if (it.kind === 'link') await policy.assertLinkPath(it.from, { skipKindCheck: true });
+        else await policy.assertWritable(it.from);
+      }
+      return;
+    }
+  }
+}
+
+/** Dry-pass check of a path that a link-aware step acts on: link path or writable path. */
+async function anyOf(policy: PathPolicy, p: string): Promise<void> {
+  if (await lst(p)) {
+    await linkOrWritable(policy, p);
+    return;
+  }
+  try {
+    await policy.assertWritable(p);
+  } catch (e) {
+    // not there yet (an earlier step creates it): a link location is fine too
+    await policy.assertLinkPath(p, { skipKindCheck: true }).catch(() => {
+      throw e;
+    });
+  }
+}
+
+function renameOrCrossVolume(from: string, to: string): Promise<void> {
+  return rename(from, to).catch((e: NodeJS.ErrnoException) => {
+    throw e.code === 'EXDEV' ? new CrossVolumeError() : e;
+  });
+}
+
+const same = (s: Step): StepResult['journalUndo'] => [s as StoredStep];
+
+async function trashPath(p: string, deps: StepDeps): Promise<StepResult> {
+  const target = await linkOrWritable(deps.policy, p);
+  if (!(await lst(target))) throw new ExecError('STEP_FAILED', `não existe: ${p}`, { paths: [p] });
+  const { entryId } = await deps.trash.put([target], deps.opLabel);
+  const undo: Step = { kind: 'restoreTrash', entryId };
+  return { undo: [undo], journalUndo: same(undo), after: { [target]: 'absent' } };
+}
+
+/**
+ * Applies one step. Every kind asks the PathPolicy first. Never deletes: removal is trash, unlink of a link
+ * itself, or rmdir of an empty folder.
+ */
+export async function applyStep(
+  step: Step,
+  _ctx: Ctx,
+  deps: StepDeps,
+  o: { allowDangling?: boolean } = {},
+): Promise<StepResult> {
+  const { policy } = deps;
+  switch (step.kind) {
+    case 'mkdir': {
+      const real = await policy.assertWritable(step.path);
+      await mustNotExist(real);
+      await parentMustExist(real);
+      await mkdir(real);
+      const undo: Step = { kind: 'rmdir', path: real };
+      return { undo: [undo], journalUndo: same(undo), after: { [real]: await fp(real) } };
+    }
+    case 'rmdir': {
+      const real = await policy.assertWritable(step.path);
+      const st = await lst(real);
+      if (!st?.isDirectory()) throw new ExecError('STEP_FAILED', `não é uma pasta: ${step.path}`, { paths: [step.path] });
+      await rmdir(real); // ENOTEMPTY when something is inside: never recursive
+      const undo: Step = { kind: 'mkdir', path: real };
+      return { undo: [undo], journalUndo: same(undo), after: { [real]: 'absent' } };
+    }
+    case 'symlink': {
+      const link = await policy.assertLinkPath(step.link);
+      await mustNotExist(link);
+      if (!o.allowDangling) {
+        try {
+          await realpath(resolve(dirname(link), step.target));
+        } catch {
+          throw new ExecError('STEP_FAILED', `o alvo do link não existe: ${step.target}`, { paths: [step.target] });
+        }
+      }
+      await symlink(step.target, link);
+      const undo: Step = { kind: 'unlink', link };
+      return { undo: [undo], journalUndo: same(undo), after: { [link]: `link:${step.target}` } };
+    }
+    case 'unlink': {
+      const st = await lst(step.link);
+      if (!st?.isSymbolicLink()) throw new ExecError('NOT_A_LINK', `não é um link: ${step.link}`, { paths: [step.link] });
+      const link = await policy.assertLinkPath(step.link);
+      const target = await readlink(link);
+      await unlink(link); // the link only, never its target
+      const undo: Step = { kind: 'symlink', link, target };
+      return { undo: [undo], journalUndo: same(undo), after: { [link]: 'absent' } };
+    }
+    case 'move': {
+      const from = await linkOrWritable(policy, step.from);
+      const to = await policy.assertWritable(step.to);
+      if (!(await lst(from))) throw new ExecError('STEP_FAILED', `não existe: ${step.from}`, { paths: [step.from] });
+      await mustNotExist(to);
+      await renameOrCrossVolume(from, to);
+      const undo: Step = { kind: 'move', from: to, to: from };
+      return { undo: [undo], journalUndo: same(undo), after: { [from]: 'absent', [to]: await fp(to) } };
+    }
+    case 'copyDir': {
+      const src = await readableSource(policy, step.from);
+      const to = await policy.assertWritable(step.to);
+      if (!src || !(await lstat(src)).isDirectory())
+        throw new ExecError('STEP_FAILED', `a origem não é uma pasta: ${step.from}`, { paths: [step.from] });
+      await mustNotExist(to);
+      await parentMustExist(to);
+      try {
+        await cp(src, to, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
+      } catch (e) {
+        // a partial copy goes to the trash, so the disk is as before
+        if (await lst(to)) await deps.trash.put([to], deps.opLabel).catch(() => {});
+        throw e;
+      }
+      const undo: Step = { kind: 'trash', path: to };
+      return { undo: [undo], journalUndo: same(undo), after: { [to]: await fp(to) } };
+    }
+    case 'trash':
+      return trashPath(step.path, deps);
+    case 'writeFile': {
+      const real = await policy.assertWritable(step.path, { allowExternal: step.allowExternal });
+      const st = await lst(real);
+      if (st && !st.isFile()) throw new ExecError('STEP_FAILED', `não é um arquivo: ${step.path}`, { paths: [step.path] });
+      const ext = step.allowExternal ? { allowExternal: true } : {};
+      let undo: Step;
+      let journalUndo: StoredStep;
+      if (st) {
+        const backupPath = await deps.journal.backup(deps.journalId, real);
+        undo = { kind: 'writeFile', path: step.path, content: await readFile(backupPath, 'utf8'), ...ext };
+        journalUndo = { kind: 'writeFile', path: step.path, backupPath, ...ext };
+      } else {
+        await parentMustExist(real);
+        undo = { kind: 'trash', path: real }; // R4
+        journalUndo = undo;
+      }
+      await writeFileAtomic(real, step.content);
+      const after: Record<string, string> = { [real]: await fp(real) };
+      if (step.path !== real) after[step.path] = await fp(step.path);
+      return { undo: [undo], journalUndo: [journalUndo], after };
+    }
+    case 'restoreTrash': {
+      const restored = await deps.trash.restore(step.entryId);
+      const after: Record<string, string> = {};
+      const undo: Step[] = [];
+      for (const { to } of restored) {
+        after[to] = await fp(to);
+        undo.push({ kind: 'trash', path: to });
+      }
+      return { undo, journalUndo: undo as StoredStep[], after };
+    }
+  }
+}
+
+/**
+ * Applies a journaled undo step. A writeFile undo that points to a backup is restored byte for byte; a link is
+ * recreated even if its target is gone (it was like that before).
+ */
+export async function revertStep(u: Step | StoredStep, ctx: Ctx, deps: StepDeps): Promise<void> {
+  if (u.kind === 'writeFile' && 'backupPath' in u) {
+    const real = await deps.policy.assertWritable(u.path, { allowExternal: u.allowExternal });
+    await writeFileAtomic(real, await readFile(u.backupPath));
+    return;
+  }
+  if (u.kind === 'writeFile' && !('content' in u)) throw new Error('passo de desfazer sem conteúdo');
+  await applyStep(u as Step, ctx, deps, { allowDangling: true });
+}

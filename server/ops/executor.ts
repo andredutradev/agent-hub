@@ -1,0 +1,132 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { sep } from 'node:path';
+import type { Ctx } from '../ctx.js';
+import { JournalStore, type StoredStep } from '../fsops/journal.js';
+import {
+  applyStep,
+  ExecError,
+  fingerprint,
+  revertStep,
+  validateStep,
+  type StepDeps,
+  type StepResult,
+} from '../fsops/steps.js';
+import { CrossVolumeError, TrashStore } from '../fsops/trash.js';
+import { PathPolicy, PolicyError } from '../security/paths.js';
+import type { Plan, Step } from './types.js';
+
+export { ExecError, fingerprint } from '../fsops/steps.js';
+
+/** One app-wide lock: a second execute while one runs is refused at once. */
+let busy = false;
+
+async function staleKeys(expected: Record<string, string>): Promise<string[]> {
+  const now = await fingerprint(Object.keys(expected));
+  return Object.keys(expected).filter((k) => now[k] !== expected[k]);
+}
+
+function passThrough(e: unknown): unknown {
+  if (e instanceof ExecError || e instanceof PolicyError || e instanceof CrossVolumeError) return e;
+  return new ExecError('STEP_FAILED', (e as Error)?.message ?? String(e), { cause: e });
+}
+
+export class Executor {
+  private readonly trash: TrashStore;
+  private readonly journal: JournalStore;
+  private readonly policy: () => PathPolicy;
+
+  constructor(
+    private readonly ctx: Ctx,
+    deps: { trash?: TrashStore; journal?: JournalStore; policy?: () => PathPolicy } = {},
+  ) {
+    this.trash = deps.trash ?? new TrashStore(ctx);
+    this.journal = deps.journal ?? new JournalStore(ctx);
+    this.policy = deps.policy ?? (() => new PathPolicy(ctx));
+  }
+
+  async execute(plan: Plan): Promise<{ journalId: string; status: 'done' }> {
+    if (busy) throw new ExecError('BUSY', 'outra operação está em andamento');
+    busy = true;
+    try {
+      const stale = await staleKeys(plan.fingerprint);
+      if (stale.length) throw new ExecError('STALE', 'o disco mudou desde a prévia; recarregue', { paths: stale });
+
+      const policy = this.policy();
+      for (const step of plan.steps) await validateStep(step, policy, this.trash);
+
+      const journalId = await this.journal.begin(plan);
+      const deps: StepDeps = { policy, trash: this.trash, journal: this.journal, journalId, opLabel: plan.title };
+      const applied: StepResult[] = [];
+      try {
+        for (const step of plan.steps) {
+          const r = await applyStep(step, this.ctx, deps);
+          applied.push(r);
+          await this.journal.record(journalId, { step, undo: r.journalUndo, after: r.after });
+        }
+      } catch (e) {
+        const failures: string[] = [];
+        for (const r of applied.reverse()) {
+          for (const u of r.journalUndo) {
+            try {
+              await revertStep(u, this.ctx, deps);
+            } catch (re) {
+              failures.push(`${u.kind}: ${(re as Error).message}`);
+            }
+          }
+        }
+        const msg = (e as Error)?.message ?? String(e);
+        await this.journal
+          .finish(
+            journalId,
+            failures.length ? 'failed' : 'rolled-back',
+            failures.length ? `${msg}; falha ao reverter: ${failures.join('; ')}` : msg,
+          )
+          .catch(() => {});
+        throw passThrough(e);
+      }
+      await this.journal.finish(journalId, 'done');
+      return { journalId, status: 'done' };
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** Plan that undoes a finished operation; refused when the disk no longer matches what it left. */
+  async planUndo(journalId: string): Promise<Plan> {
+    const j = await this.journal.get(journalId);
+    if (j.status !== 'done') throw new Error(`só é possível desfazer uma operação concluída (status: ${j.status})`);
+
+    // Expected state = last `after` seen per path. A folder whose contents a later step changed (mkdir X then
+    // writeFile X/SKILL.md) is not compared itself: the later entry covers what is inside it.
+    const expected: Record<string, string> = {};
+    j.entries.forEach((entry, i) => {
+      for (const [k, v] of Object.entries(entry.after)) {
+        const changedLater = j.entries
+          .slice(i + 1)
+          .some((later) => Object.keys(later.after).some((l) => l.startsWith(k + sep)));
+        if (changedLater) delete expected[k];
+        else expected[k] = v;
+      }
+    });
+    const diverged = await staleKeys(expected);
+    if (diverged.length)
+      throw new ExecError('UNDO_DIVERGED', 'o disco mudou desde esta operação', { paths: diverged });
+
+    const steps: Step[] = [];
+    for (const entry of [...j.entries].reverse()) {
+      for (const u of entry.undo) steps.push(await materialize(u));
+    }
+    return { id: randomUUID(), title: `Desfazer: ${j.title}`, requests: [], steps, warnings: [], fingerprint: expected };
+  }
+}
+
+async function materialize(u: StoredStep): Promise<Step> {
+  if (u.kind !== 'writeFile') return u;
+  if ('backupPath' in u) {
+    const s: Step = { kind: 'writeFile', path: u.path, content: await readFile(u.backupPath, 'utf8') };
+    if (u.allowExternal) s.allowExternal = true;
+    return s;
+  }
+  throw new Error(`passo de desfazer sem cópia de segurança: ${u.path}`);
+}

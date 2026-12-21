@@ -9,7 +9,7 @@ import { stamp } from './trash.js';
 export type StoredStep =
   | Exclude<Step, { kind: 'writeFile' }>
   | { kind: 'writeFile'; path: string; allowExternal?: boolean; contentHash: string; length: number }
-  | { kind: 'writeFile'; path: string; backupPath: string };
+  | { kind: 'writeFile'; path: string; backupPath: string; allowExternal?: boolean };
 
 export type JournalStatus = 'running' | 'done' | 'rolled-back' | 'failed';
 export type JournalEntry = { step: StoredStep; undo: StoredStep[]; after: Record<string, string> };

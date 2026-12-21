@@ -2,12 +2,16 @@ export type AgentId = string;
 
 export type Step =
   | { kind: 'mkdir'; path: string }
+  /** Undo of mkdir: removes the folder only if it is empty. */
+  | { kind: 'rmdir'; path: string }
   | { kind: 'symlink'; link: string; target: string }
   | { kind: 'unlink'; link: string }
   | { kind: 'move'; from: string; to: string }
   | { kind: 'copyDir'; from: string; to: string }
   | { kind: 'trash'; path: string }
-  | { kind: 'writeFile'; path: string; content: string; allowExternal?: boolean };
+  | { kind: 'writeFile'; path: string; content: string; allowExternal?: boolean }
+  /** Undo of trash (R9): puts a trash entry's items back where they were. */
+  | { kind: 'restoreTrash'; entryId: string };
 
 export type OpRequest =
   | { op: 'activate' | 'deactivate'; skill: string; agent: AgentId }
