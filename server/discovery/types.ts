@@ -60,3 +60,20 @@ export type Inventory = {
   instructions: InstructionsInfo;
   generatedAt: string;
 };
+
+export type HealthIssue = {
+  id: string;
+  kind:
+    | 'broken-link'
+    | 'duplicate'
+    | 'invalid-frontmatter'
+    | 'name-mismatch'
+    | 'stray-backup'
+    | 'secret-in-config'
+    | 'instructions-unlinked';
+  severity: 'error' | 'warn' | 'info';
+  title: string;
+  detail: string;
+  paths: string[];
+  fixable: boolean;
+};
