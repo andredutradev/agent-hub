@@ -32,6 +32,8 @@ function maskCredential(raw: string, isAuth: boolean): string {
 
 function shouldMaskRun(run: string): boolean {
   if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(run)) return false; // git SHAs / sha256 digests
+  // identifier names (ENV_VAR_NAMES, snake_case_names): one letter case, words joined by '_'
+  if (/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+){2,}$/.test(run) || /^[a-z][a-z0-9]*(?:_[a-z0-9]+){2,}$/.test(run)) return false;
   if (/[0-9+=]/.test(run)) return true;
   if (/[A-Z]/.test(run) && /[a-z]/.test(run)) return true;
   return /^[A-Z]+$/.test(run);

@@ -86,6 +86,16 @@ describe('maskSecrets', () => {
     expect(maskSecrets(sha256)).toBe(sha256);
   });
 
+  it('keeps identifier names (env vars, snake_case) but still masks tokens with underscores', () => {
+    const fp = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+    const line = `NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S = "${fp}"`;
+    expect(maskSecrets(line)).toBe(line);
+    expect(maskSecrets('AWS_REGION_US_EAST_1_ENDPOINT_OVERRIDE2=x')).toBe('AWS_REGION_US_EAST_1_ENDPOINT_OVERRIDE2=x');
+    expect(maskSecrets('some_long_identifier_name_v2_with_more')).toBe('some_long_identifier_name_v2_with_more');
+    expect(maskSecrets('ghp_AbC123dEf456GhI789jKl012MnO345pQr6')).toBe('••••pQr6');
+    expect(maskSecrets('x ABCD1234EFGH5678IJKL9012MNOP3456QRST y')).toBe('x ••••QRST y');
+  });
+
   it('masks JWTs', () => {
     expect(maskSecrets('t=eyJhbGciOi.eyJzdWIiOiIx.c2lnbmF0dXJl x')).toContain('••••');
     expect(maskSecrets('eyJhbGciOi.eyJzdWIiOiIx.c2lnbmF0dXJl')).toBe('••••dXJl');

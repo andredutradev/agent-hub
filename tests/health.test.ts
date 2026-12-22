@@ -27,6 +27,7 @@ beforeAll(async () => {
     '~/.claude/CLAUDE.md.bak': 'x',
     '~/.codex/config.toml.old': 'x',
     '~/.codex/AGENTS.md': 'not a link',
+    '~/.codex/config.toml': 'model = "m"\n[shell_environment_policy.set]\nNODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"\n[hooks.state."x"]\ntrusted_hash = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"\n',
     '~/.claude/skills/graphify/SKILL.md': md('graphify'),
     '~/.codex/skills/graphify/SKILL.md': md('graphify'),
     '~/.codex/skills/dup/SKILL.md': md('dup'),
@@ -120,6 +121,10 @@ describe('findHealthIssues', () => {
     expect(i!.detail).not.toContain(SECRET);
     expect(i!.detail).toContain('••••');
     expect(JSON.stringify(i)).not.toContain(SECRET);
+  });
+
+  it('does not report fingerprints in config.toml as secrets', () => {
+    expect(of('secret-in-config').map((i) => i.paths[0])).toEqual([join(home, '.claude/settings.json')]);
   });
 
   it('detects instructions not linked to shared', () => {
