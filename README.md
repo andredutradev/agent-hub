@@ -60,3 +60,7 @@ npm run test:e2e      # smoke Playwright (Chrome do sistema, servidor em home fa
 ```
 
 Nenhum teste toca a sua home real.
+
+## Licença
+
+MIT. Veja [LICENSE](LICENSE).

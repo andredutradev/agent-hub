@@ -1,5 +1,7 @@
 {
   "name": "agent-hub",
+  "description": "Painel web local para ver e gerenciar skills, instruções e plugins dos agentes de IA do Mac (Claude Code, Codex, Antigravity, Copilot).",
+  "license": "MIT",
   "version": "0.1.0",
   "private": true,
   "type": "module",
