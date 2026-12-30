@@ -11,6 +11,7 @@ import { History } from './screens/History';
 import { Instructions } from './screens/Instructions';
 import { Matrix } from './screens/Matrix';
 import { Overview } from './screens/Overview';
+import { PackagesScreen } from './screens/packages/PackagesScreen';
 import { Plugins } from './screens/Plugins';
 import { Trash } from './screens/Trash';
 import { applyTheme, storedTheme, type Theme } from './theme';
@@ -74,7 +75,7 @@ function Shell() {
       <div className="flex min-h-dvh">
         <Sidebar current={screen} onNavigate={navigate} live={live} theme={theme} onToggleTheme={toggleTheme} />
         <main id="main" tabIndex={-1} className="min-w-0 flex-1 outline-none">
-          <div key={screen} className="screen-enter mx-auto w-full max-w-[1240px] px-5 pt-7 pb-12 md:px-8">
+          <div key={screen} className={screen === 'packages' ? 'screen-enter h-dvh' : 'screen-enter mx-auto w-full max-w-[1240px] px-5 pt-7 pb-12 md:px-8'}>
             <ScreenView id={screen} />
           </div>
         </main>
@@ -90,6 +91,8 @@ function ScreenView({ id }: { id: ScreenId }) {
       return <Overview />;
     case 'skills':
       return <Matrix />;
+    case 'packages':
+      return <PackagesScreen />;
     case 'instructions':
       return <Instructions />;
     case 'plugins':

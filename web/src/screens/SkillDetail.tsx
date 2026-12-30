@@ -627,7 +627,7 @@ function RenameForm({ current, onCancel, onSubmit }: { current: string; onCancel
 
 const fileUrl = (copyId: string, rel: string) => `/api/skills/${copyId}/file?rel=${encodeURIComponent(rel)}`;
 
-function ReadTab({ copy }: { copy: SkillCopy }) {
+export function ReadTab({ copy }: { copy: SkillCopy }) {
   const file = useApi(() => get<FileView>(fileUrl(copy.id, 'SKILL.md')));
   if (copy.realPath === null) {
     return (

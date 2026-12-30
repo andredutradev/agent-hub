@@ -819,6 +819,309 @@
   }
 }
 
+/* outside the layers: React Flow's own sheet has none, and would win over a layered rule */
+/* packages canvas: neutral objects; color only for what is in use and for playbook lines */
+.canvas-side {
+  position: absolute;
+  inset-block: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-color: var(--border);
+}
+@media (width >= 64rem) {
+  .canvas-side {
+    position: relative;
+    flex-shrink: 0;
+  }
+  .canvas-side:last-child {
+    order: 1;
+  }
+}
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-md);
+  color: var(--text);
+  cursor: pointer;
+}
+.check-row:hover {
+  background: var(--surface-hover);
+}
+.check-row input {
+  accent-color: var(--primary);
+}
+.tray-item {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 2rem;
+  padding: 0 0.125rem 0 0.5rem;
+  border-radius: var(--radius-md);
+  color: var(--text);
+  cursor: grab;
+}
+.tray-item:hover {
+  background: var(--surface-hover);
+}
+
+.canvas-board {
+  position: absolute;
+  inset: 0;
+}
+.canvas-board .react-flow {
+  --xy-background-color: var(--bg);
+  --xy-background-pattern-color: var(--border);
+  --xy-edge-stroke: var(--border-strong);
+  --xy-connectionline-stroke: var(--info);
+  --xy-connectionline-stroke-width: 1.5;
+  --xy-controls-button-background-color: var(--surface);
+  --xy-controls-button-background-color-hover: var(--surface-hover);
+  --xy-controls-button-color: var(--text-2);
+  --xy-controls-button-color-hover: var(--text);
+  --xy-controls-button-border-color: var(--border);
+  --xy-controls-box-shadow: none;
+}
+.canvas-board .react-flow__controls {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.canvas-board .react-flow__controls-button {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+.canvas-board .react-flow__attribution {
+  background: transparent;
+  font-size: var(--text-2xs);
+}
+.canvas-board .react-flow__attribution a {
+  color: var(--text-3);
+}
+.canvas-board .react-flow__node {
+  transition: opacity 150ms var(--ease-out-expo);
+}
+.canvas-board .react-flow__node:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+  border-radius: var(--radius-lg);
+}
+.canvas-board .react-flow__edge-path {
+  transition: opacity 150ms var(--ease-out-expo), stroke 150ms var(--ease-out-expo);
+}
+.canvas-board .line-playbook .react-flow__edge-path,
+.canvas-board .line-folder .react-flow__edge-path {
+  stroke: color-mix(in oklch, var(--info) 60%, var(--bg));
+  stroke-width: 1.5;
+}
+.canvas-board .near .react-flow__edge-path,
+.canvas-board .react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--text-3);
+  stroke-width: 1.25;
+}
+.canvas-board .line-playbook.near .react-flow__edge-path,
+.canvas-board .line-folder.near .react-flow__edge-path,
+.canvas-board .line-folder.selected .react-flow__edge-path {
+  stroke: var(--info);
+  stroke-width: 2;
+}
+/* what is not connected to the focused object steps back */
+.canvas-board[data-focus] .react-flow__node:not(.near, .react-flow__node-area) {
+  opacity: 0.45;
+}
+.canvas-board[data-focus] .react-flow__edge:not(.near, .selected) .react-flow__edge-path {
+  opacity: 0.25;
+}
+
+.canvas-object {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  width: 13rem;
+  min-height: 3.75rem;
+  padding: 0.5rem 0.5rem 0.5rem 0.625rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  font-size: var(--text-sm);
+  line-height: 1.125rem;
+}
+.canvas-object:hover {
+  background: var(--surface-hover);
+}
+.canvas-object[data-status='draft'] {
+  border-style: dashed;
+}
+.canvas-object-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--radius-md);
+  background: var(--surface-active);
+  color: var(--text-2);
+}
+.canvas-object:is([data-kind='playbook'], [data-kind='folder']) .canvas-object-icon {
+  background: color-mix(in oklch, var(--info) 16%, transparent);
+  color: var(--info);
+}
+.canvas-skill {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  width: 8rem;
+  height: 2.875rem;
+  padding: 0.125rem 0.25rem;
+  text-align: center;
+}
+.canvas-skill-dot {
+  flex-shrink: 0;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 2px solid var(--text-3);
+  border-radius: 999px;
+  background: var(--bg);
+}
+.canvas-skill[data-active] .canvas-skill-dot,
+.canvas-skill-dot[data-active] {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+.canvas-skill[data-lost] .canvas-skill-dot {
+  border-style: dashed;
+  border-color: var(--warn);
+}
+.canvas-skill-label {
+  display: -webkit-box;
+  max-width: 100%;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+  font-size: var(--text-2xs);
+  line-height: 0.8125rem;
+  /* readable over a line that passes behind */
+  padding: 0 0.1875rem;
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklch, var(--bg) 82%, transparent);
+}
+.react-flow__node:is(:hover, .near, .is-open) .canvas-skill-label {
+  color: var(--text);
+}
+.is-open .canvas-object {
+  border-color: var(--text-2);
+}
+.is-open .canvas-skill-dot {
+  outline: 2px solid var(--text-2);
+  outline-offset: 2px;
+}
+.canvas-area {
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: color-mix(in oklch, var(--surface) 55%, transparent);
+}
+.canvas-board .react-flow__node-area {
+  pointer-events: none !important;
+}
+.canvas-area-title {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.5rem 1rem;
+  overflow: hidden;
+  pointer-events: auto;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-size: var(--text-base);
+  font-weight: 600;
+  cursor: grab;
+}
+.canvas-area-title:hover {
+  color: var(--text);
+}
+.canvas-board .handle-center {
+  top: 50%;
+  left: 50%;
+  width: 1px;
+  min-width: 0;
+  height: 1px;
+  min-height: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  transform: none;
+}
+.canvas-board .handle-link {
+  width: 0.875rem;
+  height: 0.875rem;
+  border: 2px solid var(--bg);
+  background: var(--info);
+  opacity: 0;
+  transition: opacity 150ms var(--ease-out-expo);
+}
+.canvas-board .handle-link::after {
+  position: absolute;
+  inset: -0.5rem;
+  content: '';
+}
+.canvas-board .canvas-skill .handle-center {
+  top: 0.5rem;
+}
+.canvas-board .canvas-skill .handle-link {
+  top: 0.5rem;
+  right: 2.5rem;
+}
+.canvas-board .react-flow__node:is(:hover, :focus-within, .is-open) .handle-link,
+.canvas-object[data-kind='folder'] .handle-link {
+  opacity: 1;
+}
+.canvas-legend {
+  position: absolute;
+  top: 0.75rem;
+  left: 0.75rem;
+  display: none;
+  gap: 1rem;
+  pointer-events: none;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+.canvas-stage {
+  container-type: inline-size;
+}
+.canvas-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.canvas-legend .canvas-skill-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+}
+.legend-line {
+  width: 1rem;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--info);
+}
+@container (width >= 32rem) {
+  .canvas-legend {
+    display: flex;
+  }
+}
+
 @keyframes skeleton {
   from {
     background-position: 200% 0;

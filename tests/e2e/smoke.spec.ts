@@ -169,3 +169,106 @@ test('sem token mostra a tela de abrir pelo link do terminal', async ({ page }) 
   await expect(page.getByRole('heading', { name: 'Abra pelo link impresso no terminal' })).toBeVisible();
   expect(outside).toEqual([]);
 });
+
+const openPackages = async (page: Page) => {
+  await page.goto(`${base}#${token}`);
+  await page.getByRole('navigation').getByRole('button', { name: 'Pacotes', exact: true }).click();
+  await expect(page.locator('.react-flow__node-object').first()).toBeVisible();
+};
+const object = (page: Page, name: string) => page.locator('.react-flow__node-object').filter({ has: page.getByText(name, { exact: true }) });
+const skill = (page: Page, name: string) => page.locator('.react-flow__node-skill').filter({ has: page.getByText(name, { exact: true }) });
+const placeOf = (l: ReturnType<Page['locator']>) => l.evaluate((e) => (e as HTMLElement).style.transform);
+/** The canvas saves by itself shortly after a change. */
+const saved = (page: Page) => page.waitForResponse((r) => r.url().endsWith('/api/canvas') && r.request().method() === 'POST' && r.ok());
+
+async function drag(page: Page, from: ReturnType<Page['locator']>, by: { x: number; y: number }) {
+  const b = (await from.boundingBox())!;
+  const at = { x: b.x + 40, y: b.y + b.height / 2 };
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x + by.x / 2, at.y + by.y / 2, { steps: 5 });
+  await page.mouse.move(at.x + by.x, at.y + by.y, { steps: 5 });
+  await page.mouse.up();
+}
+
+test('biblioteca: move um pacote com suas skills e guarda a posição; mostra as ligações', async ({ page }) => {
+  await openPackages(page);
+  await expect(page.locator('.react-flow__node-skill')).toHaveCount(0);
+
+  // o clique mostra as skills do playbook, ligadas também aos pacotes de onde vêm
+  await object(page, 'refatoracao').click();
+  await expect(page.locator('.react-flow__node-skill')).toHaveCount(3);
+  await expect(page.locator('.react-flow__edge')).toHaveCount(6);
+  await page.keyboard.press('Escape');
+
+  const before = { pkg: await placeOf(object(page, 'unslop')), skill: await placeOf(skill(page, 'unslop')) };
+  const done = saved(page);
+  await drag(page, object(page, 'unslop'), { x: 60, y: 90 });
+  await done;
+  const after = { pkg: await placeOf(object(page, 'unslop')), skill: await placeOf(skill(page, 'unslop')) };
+  expect(after.pkg).not.toBe(before.pkg);
+  expect(after.skill).not.toBe(before.skill);
+
+  await openPackages(page);
+  expect(await placeOf(object(page, 'unslop'))).toBe(after.pkg);
+  expect(await placeOf(skill(page, 'unslop'))).toBe(after.skill);
+
+  // arrastar o título da área leva tudo o que está nela
+  const group = saved(page);
+  await drag(page, page.locator('.canvas-area-title', { hasText: 'design' }), { x: 30, y: 20 });
+  await group;
+  expect(await placeOf(object(page, 'taste'))).not.toBe(before.pkg);
+  expect(await placeOf(object(page, 'unslop'))).not.toBe(after.pkg);
+});
+
+test('aba de trabalho: arrasta skills para uma pasta, salva, vê na biblioteca e desfaz', async ({ page }) => {
+  await openPackages(page);
+  await page.getByRole('button', { name: 'Nova aba' }).click();
+  await page.getByRole('button', { name: 'Nova pasta', exact: true }).click();
+  await page.getByLabel('Nome', { exact: true }).fill('Página de vendas');
+  await page.getByRole('button', { name: 'Criar pasta' }).click();
+  const folder = object(page, 'pagina-de-vendas');
+  await expect(folder).toBeInViewport();
+
+  // da lista direto para cima da pasta
+  const tray = page.getByRole('complementary', { name: 'Lista de skills' });
+  await tray.getByRole('searchbox').fill('tdd');
+  await tray.locator('.tray-item').first().dragTo(folder);
+  await expect(page.locator('.react-flow__edge')).toHaveCount(1);
+
+  // da lista para o canva, e depois a linha até a pasta
+  await tray.getByRole('searchbox').fill('unslop');
+  await tray.locator('.tray-item').first().dragTo(page.locator('.react-flow__pane'), { targetPosition: { x: 120, y: 150 } });
+  await expect(skill(page, 'unslop')).toBeVisible();
+  await expect(page.locator('.react-flow__edge')).toHaveCount(1);
+  await skill(page, 'unslop').hover();
+  const h = (await skill(page, 'unslop').locator('.handle-link').boundingBox())!;
+  const f = (await folder.boundingBox())!;
+  await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(f.x + 60, f.y + 30, { steps: 8 });
+  await page.mouse.up();
+  await expect(page.locator('.react-flow__edge')).toHaveCount(2);
+
+  // sem arrastar: pelo botão da lista
+  await tray.getByRole('searchbox').fill('explain');
+  await tray.getByRole('button', { name: 'Adicionar explain a uma pasta' }).click();
+  await page.getByRole('checkbox', { name: 'pagina-de-vendas' }).check();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.react-flow__edge')).toHaveCount(3);
+
+  await folder.click();
+  await page.getByRole('button', { name: 'Salvar pasta' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirmar', exact: true }).click();
+  await expect(page.getByRole('complementary', { name: 'Detalhes de pagina-de-vendas' }).getByText('Salvo', { exact: true })).toBeVisible();
+
+  await page.getByRole('tab', { name: 'Biblioteca' }).click();
+  await expect(object(page, 'pagina-de-vendas')).toContainText('3 skills');
+
+  await page.getByRole('button', { name: 'Desfazer', exact: true }).first().click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirmar desfazer' }).click();
+  await expect(object(page, 'pagina-de-vendas')).toHaveCount(0);
+  // o rascunho continua na aba
+  await page.getByRole('tab', { name: /Aba 1/ }).click();
+  await expect(folder).toContainText('Não está mais no disco');
+});

@@ -1,11 +1,12 @@
-import { HeartPulse, History, LayoutGrid, Puzzle, ScrollText, Sparkles, Trash2, type LucideIcon } from 'lucide-react';
+import { HeartPulse, History, LayoutGrid, Package, Puzzle, ScrollText, Sparkles, Trash2, type LucideIcon } from 'lucide-react';
 import { createContext, useContext, useEffect } from 'react';
 
-export type ScreenId = 'overview' | 'skills' | 'instructions' | 'plugins' | 'health' | 'history' | 'trash';
+export type ScreenId = 'overview' | 'skills' | 'packages' | 'instructions' | 'plugins' | 'health' | 'history' | 'trash';
 
 export const SCREENS: { id: ScreenId; label: string; icon: LucideIcon }[] = [
   { id: 'overview', label: 'Visão geral', icon: LayoutGrid },
   { id: 'skills', label: 'Skills', icon: Sparkles },
+  { id: 'packages', label: 'Pacotes', icon: Package },
   { id: 'instructions', label: 'Instruções', icon: ScrollText },
   { id: 'plugins', label: 'Plugins', icon: Puzzle },
   { id: 'health', label: 'Saúde', icon: HeartPulse },

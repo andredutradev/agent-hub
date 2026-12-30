@@ -33,3 +33,5 @@ export type InstructionsView = {
 export type DiffView = { a: string | null; b: string | null };
 /** GET /api/config/:which */
 export type ConfigView = { path: string; content: string };
+export type { Catalog, PackageInfo, PackageSkill, PlaybookInfo, PlaybookRef } from '../../server/packages/types.js';
+export type { Board, CanvasInput, CanvasState, CanvasTab, DraftFolder, Point } from '../../server/packages/canvas.js';

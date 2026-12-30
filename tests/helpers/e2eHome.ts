@@ -2,6 +2,7 @@
 import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { makeFakeHome } from './fakeHome.js';
+import { PACKAGES_HOME } from './packagesHome.js';
 
 /** Claude's synced skills: a bucket folder (marked by a sibling `.bucket-<folder>` file) with the skills inside. */
 const BUCKET = 'c0ffee00-0000-4000-8000-000000000001_c0ffee00-0000-4000-8000-000000000002';
@@ -9,6 +10,8 @@ const md = (n: string, d = 'Uma skill de exemplo', extra = '') => `---\nname: ${
 
 export async function buildE2eHome(): Promise<{ home: string; cleanup(): Promise<void> }> {
   const fh = await makeFakeHome({
+  ...PACKAGES_HOME,
+  ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`~/dev/skill-packages/dev/colecao-grande/skills/receita-${i + 1}/SKILL.md`, md(`receita-${i + 1}`)])),
   '~/.agents/skills/ui-review/SKILL.md': md('ui-review', 'Revisa interfaces'),
   '~/.agents/skills/neumorphism/SKILL.md': md('neumorphism'),
   '~/.agents/skills/brainstorming-lite/SKILL.md': md('brainstorming-lite'),

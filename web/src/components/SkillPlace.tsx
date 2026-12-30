@@ -27,7 +27,7 @@ export function useOpenEditor(): { busy: string | null; openEditor: (copyId: str
   return { busy, openEditor };
 }
 
-export function OpenEditorButton({ copy, compact = false, label }: { copy: SkillCopy; compact?: boolean; label?: string }) {
+export function OpenEditorButton({ copy, compact = false, label, quiet = false }: { copy: SkillCopy; compact?: boolean; label?: string; quiet?: boolean }) {
   const { busy, openEditor } = useOpenEditor();
   const Icon = busy ? LoaderCircle : SquareArrowOutUpRight;
   const icon = <Icon size={13} className={busy ? 'animate-spin' : ''} aria-hidden />;
@@ -40,14 +40,14 @@ export function OpenEditorButton({ copy, compact = false, label }: { copy: Skill
     );
   }
   return (
-    <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => openEditor(copy.id)}>
+    <button type="button" className={`btn ${quiet ? 'btn-outline' : 'btn-primary'}`} disabled={busy !== null} onClick={() => openEditor(copy.id)}>
       {icon}
       Abrir no VS Code
     </button>
   );
 }
 
-function CopyPathButton({ path }: { path: string }) {
+export function CopyPathButton({ path }: { path: string }) {
   const toast = useToast();
   const [done, setDone] = useState(false);
   useEffect(() => {
@@ -74,7 +74,8 @@ function CopyPathButton({ path }: { path: string }) {
 }
 
 /** What editing this folder outside the panel affects. */
-function editNote(c: SkillCopy): string | null {
+export function editNote(c: SkillCopy): string | null {
+  if (c.root.owner === 'packages') return 'Se a pasta veio de um repositório, uma atualização dele pode desfazer o que você editar.';
   if (c.root.plugin !== undefined || c.root.mode === 'read') return 'Esta pasta é mantida pelo app ou pelo plugin. Uma atualização pode desfazer o que você editar.';
   const s = copyState(c);
   if (s === 'external') return 'Editar aqui muda o projeto original.';
