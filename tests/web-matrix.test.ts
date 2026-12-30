@@ -6,8 +6,10 @@ import {
   filterSkills,
   groupByOrigin,
   hasSharedCopy,
+  loadFilter,
   normPath,
   removeTargets,
+  saveFilter,
   skillOrigin,
   type MatrixFilter,
 } from '../web/src/screens/matrix-data.js';
@@ -127,7 +129,7 @@ describe('skillOrigin', () => {
 });
 
 describe('filterSkills', () => {
-  const none: MatrixFilter = { query: '', agent: null, states: [], origins: [] };
+  const none: MatrixFilter = { query: '', agents: [], states: [], origins: [] };
   const names = (f: Partial<MatrixFilter>) => filterSkills(all, { ...none, ...f }).map((s) => s.name);
 
   it('no filter keeps everything in order', () => {
@@ -139,18 +141,59 @@ describe('filterSkills', () => {
     expect(names({ query: 'révisa interfaces' })).toEqual(['ui-review']);
     expect(names({ query: '  ' })).toHaveLength(all.length);
   });
-  it('state filter matches any agent, or only the chosen agent', () => {
+  it('state filter matches any agent, or only the chosen agents', () => {
     expect(names({ states: ['disabled'] })).toEqual(['seo-review']);
     expect(names({ states: ['linked', 'external'] })).toEqual(['ui-review', 'monisystem-desk']);
-    expect(names({ agent: 'claude', states: ['off'] })).toEqual(['seo-review', 'ag-docs']);
-    expect(names({ agent: 'codex', states: ['off'] })).toEqual(['superpowers:brainstorming', 'gone-skill', 'ag-docs']);
+    expect(names({ agents: ['claude'], states: ['off'] })).toEqual(['seo-review', 'ag-docs']);
+    expect(names({ agents: ['codex'], states: ['off'] })).toEqual(['superpowers:brainstorming', 'gone-skill', 'ag-docs']);
+    expect(names({ agents: ['claude', 'codex'], states: ['disabled', 'broken'] })).toEqual(['seo-review', 'gone-skill']);
+    expect(names({ agents: ['claude', 'copilot'], states: ['disabled'] })).toEqual([]);
+  });
+  it('chosen agents keep the skills one of them sees or could activate', () => {
+    // ag-docs belongs to another agent; seo-review is off in Claude but has a shared copy to turn on
+    expect(names({ agents: ['claude', 'codex'] })).toEqual(all.map((s) => s.name).filter((n) => n !== 'ag-docs'));
+    expect(names({ agents: ['codex'] })).toEqual(['ui-review', 'seo-review', 'graphify', 'monisystem-desk']);
+    expect(names({ agents: ['claude'] })).toContain('seo-review');
   });
   it('origin filter', () => {
     expect(names({ origins: ['plugin', 'external'] })).toEqual(['superpowers:brainstorming', 'monisystem-desk']);
   });
   it('filters combine', () => {
-    expect(names({ origins: ['shared'], agent: 'claude', states: ['linked'], query: 'ui' })).toEqual(['ui-review']);
+    expect(names({ origins: ['shared'], agents: ['claude'], states: ['linked'], query: 'ui' })).toEqual(['ui-review']);
     expect(names({ origins: ['shared'], query: 'graph' })).toEqual([]);
+  });
+});
+
+describe('saved filter', () => {
+  const memory = (initial: Record<string, string> = {}) => {
+    const m = new Map(Object.entries(initial));
+    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
+  };
+  const ids = ['claude', 'codex', 'copilot'];
+  const KEY = 'agent-hub.skills-filter';
+
+  it('comes back with agents, states and origins, but not the search text', () => {
+    const st = memory();
+    saveFilter({ query: 'ui', agents: ['claude', 'codex'], states: ['linked'], origins: ['shared'] }, st);
+    expect(loadFilter(ids, st)).toEqual({ query: '', agents: ['claude', 'codex'], states: ['linked'], origins: ['shared'] });
+  });
+  it('nothing saved, or saved garbage, is the empty filter', () => {
+    const empty = { query: '', agents: [], states: [], origins: [] };
+    for (const v of [undefined, '{oops', 'null', '[]', '"x"', '{"agents":"claude","states":7}']) {
+      expect(loadFilter(ids, memory(v === undefined ? {} : { [KEY]: v }))).toEqual(empty);
+    }
+  });
+  it('drops agents, states and origins that no longer exist', () => {
+    const v = JSON.stringify({ agents: ['claude', 'gone', 3], states: ['linked', 'nope'], origins: ['own', 'nope'] });
+    expect(loadFilter(ids, memory({ [KEY]: v }))).toEqual({ query: '', agents: ['claude'], states: ['linked'], origins: ['own'] });
+  });
+  it('blocked storage does not break the screen', () => {
+    const blocked = {
+      getItem: () => { throw new Error('blocked'); },
+      setItem: () => { throw new Error('blocked'); },
+    };
+    expect(loadFilter(ids, blocked).agents).toEqual([]);
+    expect(() => saveFilter({ ...loadFilter(ids, blocked), agents: ['claude'] }, blocked)).not.toThrow();
   });
 });
 

@@ -13,6 +13,7 @@ import type { JournalStore } from '../fsops/journal.js';
 import { CrossVolumeError, type TrashStore } from '../fsops/trash.js';
 import { PlanError } from '../ops/errors.js';
 import { ExecError, withExecLock, type Executor } from '../ops/executor.js';
+import { editorPaths, type Opener } from '../ops/openEditor.js';
 import { resolveSkillFile } from '../ops/planFiles.js';
 import { findCopy } from '../ops/planLinks.js';
 import { planOps } from '../ops/planner.js';
@@ -258,7 +259,7 @@ export class EventHub {
 
 // ---------- routes ----------
 
-export type ApiDeps = { ctx: Ctx; executor: Executor; trash: TrashStore; journal: JournalStore; plans: PlanStore; events: EventHub };
+export type ApiDeps = { ctx: Ctx; executor: Executor; trash: TrashStore; journal: JournalStore; plans: PlanStore; events: EventHub; opener: Opener };
 
 export function registerApi(app: FastifyInstance, d: ApiDeps): void {
   const { ctx } = d;
@@ -277,6 +278,20 @@ export function registerApi(app: FastifyInstance, d: ApiDeps): void {
     '/api/skills/:copyId/file',
     { schema: { params: COPY_PARAMS, querystring: obj({ rel: str(1024) }) } },
     async (req) => readSkillFile(copyOr404(await buildInventory(ctx), req.params.copyId), req.query.rel),
+  );
+
+  // the page names a copy, never a path: only what the inventory lists can be opened
+  app.post<{ Params: { copyId: string } }>(
+    '/api/skills/:copyId/open-editor',
+    { schema: { params: COPY_PARAMS, body: { type: 'object', additionalProperties: false, maxProperties: 0 } } },
+    async (req) => {
+      const paths = await editorPaths(copyOr404(await buildInventory(ctx), req.params.copyId));
+      if (paths === null) throw new HttpError(404, 'NOT_FOUND', 'a pasta desta skill não existe mais');
+      await d.opener(paths).catch(() => {
+        throw new HttpError(422, 'EDITOR_FAILED', 'não foi possível abrir o VS Code; confira se ele está instalado');
+      });
+      return { opened: true };
+    },
   );
 
   app.get<{ Querystring: { a: string; b: string; rel: string } }>(

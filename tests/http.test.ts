@@ -28,7 +28,8 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
-async function setup(opts: { distDir?: string; port?: number; watch?: boolean; planTtlMs?: number } = {}) {
+async function setup(opts: { distDir?: string; port?: number; watch?: boolean; planTtlMs?: number; openerFails?: boolean } = {}) {
+  const opened: string[][] = [];
   const fh = await makeFakeHome({
     '~/.agents/skills/neumorphism/SKILL.md': md('neumorphism'),
     '~/.agents/skills/neumorphism/notes/a.txt': 'nota',
@@ -46,13 +47,17 @@ async function setup(opts: { distDir?: string; port?: number; watch?: boolean; p
     token: TOKEN,
     port: opts.port ?? PORT,
     verifyRunner: noCodex,
+    opener: async (paths) => {
+      if (opts.openerFails) throw new Error('no editor');
+      opened.push(paths);
+    },
     distDir: opts.distDir ?? join(fh.home, 'no-dist'),
     watch: opts.watch ?? false,
     planTtlMs: opts.planTtlMs,
   });
   cleanups.push(() => app.close());
   const p = (rel: string) => join(fh.home, rel);
-  return { ...fh, app, p };
+  return { ...fh, app, p, opened };
 }
 
 /** A request that passes the guard unless the test overrides a header. */
@@ -601,4 +606,36 @@ describe('network', () => {
     ac.abort();
     await got.catch(() => {});
   }, 15000);
+});
+
+describe('open-editor', () => {
+  it('opens the real folder and its SKILL.md, following a link', async () => {
+    const { app, ctx, p, opened } = await setup();
+    await symlink('../../.agents/skills/neumorphism', p('.claude/skills/neumorphism'));
+    const id = await copyId(ctx, 'neumorphism', 'claude');
+    const r = await post(app, `/api/skills/${id}/open-editor`, {});
+    expect(r.statusCode).toBe(200);
+    const inv = await buildInventory(ctx);
+    const folder = inv.skills.find((s) => s.name === 'neumorphism')!.copies.find((c) => c.id === id)!.realPath!;
+    expect(opened).toEqual([[folder, join(folder, 'SKILL.md')]]);
+  });
+
+  it('refuses unknown ids, broken links, extra fields and calls without token, and opens nothing', async () => {
+    const { app, ctx, p, opened } = await setup();
+    await symlink('../../.agents/skills/gone', p('.claude/skills/gone'));
+    const own = await copyId(ctx, 'graphify', 'claude');
+    expect((await post(app, '/api/skills/000000000000/open-editor', {})).statusCode).toBe(404);
+    expect((await post(app, `/api/skills/${await copyId(ctx, 'gone', 'claude')}/open-editor`, {})).statusCode).toBe(404);
+    expect((await post(app, `/api/skills/${own}/open-editor`, { path: '/etc' })).statusCode).toBe(400);
+    expect((await post(app, `/api/skills/${own}/open-editor`, {}, { 'x-agent-hub-token': undefined })).statusCode).toBe(401);
+    expect((await post(app, `/api/skills/${own}/open-editor`, {}, { origin: 'https://evil.example' })).statusCode).toBe(403);
+    expect(opened).toEqual([]);
+  });
+
+  it('says so when the editor does not open', async () => {
+    const { app, ctx } = await setup({ openerFails: true });
+    const r = await post(app, `/api/skills/${await copyId(ctx, 'graphify', 'claude')}/open-editor`, {});
+    expect(r.statusCode).toBe(422);
+    expect(r.json()).toMatchObject({ error: 'EDITOR_FAILED' });
+  });
 });

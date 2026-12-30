@@ -22,6 +22,12 @@ A porta padrão é `4317`. Para trocar: `AGENT_HUB_PORT=4500 npm start`. Se a po
 
 `npm run dev:fake` cria uma home temporária com skills de exemplo e sobe o painel nela, sem tocar em `~`. Ela é apagada ao encerrar. (`AGENT_HUB_HOME` só vale fora de `npm start`, que força `NODE_ENV=production`.)
 
+## Tela Skills
+
+- **Tabela** (skills por agente) ou **Árvore** (skills pela pasta onde estão guardadas). A visualização e os filtros ficam salvos no navegador.
+- Clique no estado de uma skill para ver onde ela está, copiar o caminho ou abrir a pasta no VS Code. O ícone de informação ao lado de "Estado" explica cada um.
+- O que você edita no VS Code não passa pela prévia nem pelo Histórico do painel.
+
 ## Onde ficam os dados do painel
 
 Tudo fica em `~/.agent-hub/`:

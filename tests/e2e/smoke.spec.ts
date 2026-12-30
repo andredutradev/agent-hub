@@ -104,6 +104,65 @@ test('abre com o token, ativa e desfaz neumorphism, e nunca sai de 127.0.0.1', a
   expect(outside, `pedidos fora de 127.0.0.1: ${outside.join(', ')}`).toEqual([]);
 });
 
+test('filtra por vários agentes e lembra o filtro ao reabrir', async ({ page, context }) => {
+  const openSkills = async (p: Page) => {
+    await p.goto(`${base}#${token}`);
+    await p.getByRole('button', { name: 'Skills', exact: true }).click();
+  };
+  const columns = (p: Page) => p.getByRole('table', { name: 'Skills por agente' }).locator('thead th');
+  const agent = (p: Page, name: string) => p.getByRole('group', { name: 'Agentes' }).getByRole('button', { name, exact: true });
+
+  await openSkills(page);
+  await expect(columns(page)).toHaveCount(6); // seleção, skill e 4 agentes
+  await agent(page, 'Claude Code').click();
+  await agent(page, 'Codex').click();
+  await expect(columns(page)).toHaveCount(4);
+
+  // fecha a aba e abre outra
+  await page.close();
+  const again = await context.newPage();
+  await openSkills(again);
+  await expect(columns(again)).toHaveCount(4);
+  await expect(agent(again, 'Claude Code')).toHaveAttribute('aria-pressed', 'true');
+  await expect(agent(again, 'Codex')).toHaveAttribute('aria-pressed', 'true');
+
+  await agent(again, 'Todos').click();
+  await expect(columns(again)).toHaveCount(6);
+});
+
+test('explica os estados, mostra onde a skill está, abre no editor e alterna para a árvore', async ({ page }) => {
+  // nunca abre o VS Code de verdade: o pedido é respondido aqui
+  const opened: string[] = [];
+  await page.route('**/open-editor', (r) => {
+    opened.push(r.request().method());
+    return r.fulfill({ json: { opened: true } });
+  });
+  await page.goto(`${base}#${token}`);
+  await page.getByRole('button', { name: 'Skills', exact: true }).click();
+
+  const guide = page.getByRole('button', { name: 'O que significa cada estado' });
+  await guide.click();
+  await expect(page.getByRole('dialog').locator('dt')).toHaveCount(10);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(guide).toBeFocused();
+
+  await page.getByRole('button', { name: /^ui-review no Claude Code: Ligada/ }).click();
+  const popup = page.getByRole('dialog');
+  await expect(popup).toContainText('~/.claude/skills/ui-review');
+  await expect(popup).toContainText('~/.agents/skills/ui-review');
+  await popup.getByRole('button', { name: 'Abrir no VS Code' }).click();
+  await expect.poll(() => opened).toEqual(['POST']);
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('button', { name: 'Árvore' }).click();
+  const tree = page.getByRole('list', { name: 'Skills por pasta' });
+  await expect(tree.getByRole('button', { name: 'Abrir brainstorming-lite no VS Code' })).toBeVisible();
+  await expect(tree.getByRole('button', { name: 'Abrir superpowers:brainstorming no VS Code' })).toHaveCount(0); // plugins começam fechados
+  await page.getByRole('button', { name: 'Abrir todas as pastas' }).click();
+  await expect(tree.getByRole('button', { name: /brainstorming no VS Code/ })).toHaveCount(1);
+});
+
 test('sem token mostra a tela de abrir pelo link do terminal', async ({ page }) => {
   const outside = guardNetwork(page);
   await page.goto(base);

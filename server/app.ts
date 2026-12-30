@@ -7,6 +7,7 @@ import { JournalStore } from './fsops/journal.js';
 import { TrashStore } from './fsops/trash.js';
 import type { Runner } from './ops/codexVerify.js';
 import { Executor } from './ops/executor.js';
+import { openInVsCode, type Opener } from './ops/openEditor.js';
 import { EventHub, PlanStore, registerApi, toHttp } from './routes/api.js';
 import { isApi, registerGuard } from './security/guard.js';
 import { startWatcher } from './watch.js';
@@ -25,6 +26,8 @@ export type AppOptions = {
   /** The port the server answers on: the only Host/Origin accepted. */
   port: number;
   verifyRunner?: Runner;
+  /** Opens a skill in the editor (default: VS Code). Tests always inject one. */
+  opener?: Opener;
   /** Built interface; when the folder does not exist, `/` shows how to build it. */
   distDir?: string;
   /** Live updates from disk (default true). */
@@ -71,7 +74,7 @@ export async function buildApp(o: AppOptions): Promise<FastifyInstance> {
   const journal = new JournalStore(o.ctx);
   const executor = new Executor(o.ctx, { trash, journal, ...(o.verifyRunner ? { verifyRunner: o.verifyRunner } : {}) });
   const events = new EventHub();
-  registerApi(app, { ctx: o.ctx, executor, trash, journal, plans: new PlanStore(o.planTtlMs), events });
+  registerApi(app, { ctx: o.ctx, executor, trash, journal, plans: new PlanStore(o.planTtlMs), events, opener: o.opener ?? openInVsCode });
 
   const dist = o.distDir ?? DEFAULT_DIST;
   if (existsSync(dist)) {

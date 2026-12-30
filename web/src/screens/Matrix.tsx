@@ -1,4 +1,4 @@
-import { ChevronRight, Lock, Plus, RotateCcw, Search, SearchX, Sparkles, Trash2, TriangleAlert, X } from 'lucide-react';
+import { ChevronRight, ListTree, Lock, Plus, RotateCcw, Search, SearchX, Sparkles, Table2, Trash2, TriangleAlert, X } from 'lucide-react';
 import {
   memo,
   useCallback,
@@ -14,8 +14,11 @@ import {
 import { agentIdentity } from '../agents';
 import { get } from '../api';
 import { AgentIcon } from '../components/AgentIcon';
+import { usePopover } from '../components/Popover';
 import { usePreview } from '../components/PreviewDialog';
+import { CellPopover } from '../components/SkillPlace';
 import { StateBadge } from '../components/StateBadge';
+import { StateGuide } from '../components/StateGuide';
 import { EmptyState, ErrorState, ScreenHeader, plural } from '../components/ui';
 import { STATE_META, STATE_ORDER } from '../states';
 import type { AgentInfo, CellState, Inventory, OpRequest, Skill } from '../types';
@@ -27,18 +30,27 @@ import {
   ORIGIN_ORDER,
   batchRequests,
   cellAction,
+  cellsOf,
+  concernsAgents,
   filterSkills,
   groupByOrigin,
   hasSharedCopy,
+  loadFilter,
+  loadView,
+  saveFilter,
+  saveView,
   skillOrigin,
   type BatchKind,
   type MatrixFilter,
   type Origin,
+  type SkillsView,
 } from './matrix-data';
 import { NewSkillDialog } from './NewSkillDialog';
 import { SkillDrawer, loadSelectedSkill, saveSelectedSkill } from './SkillDetail';
+import { SkillTree } from './SkillTree';
 
 const loadInventory = () => get<Inventory>('/api/inventory');
+const listOr = new Intl.ListFormat('pt-BR', { type: 'disjunction' });
 const timeFmt = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 export function Matrix() {
@@ -96,17 +108,24 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
     },
     [selectSkill],
   );
-  const [filter, setFilter] = useState<MatrixFilter>(EMPTY_FILTER);
+  const [filter, setFilter] = useState<MatrixFilter>(() => loadFilter(inv.agents.map((a) => a.id)));
+  useEffect(() => saveFilter(filter), [filter]);
+  const [view, setView] = useState<SkillsView>(loadView);
+  const pickView = (v: SkillsView) => {
+    setView(v);
+    saveView(v);
+  };
+  const place = usePopover<{ skill: string; agent: string }>();
   const query = useDeferredValue(filter.query);
   const [openGroups, setOpenGroups] = useState<Record<Origin, boolean>>({ shared: true, own: true, external: true, plugin: false });
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
 
-  const agents = useMemo(() => (filter.agent ? inv.agents.filter((a) => a.id === filter.agent) : inv.agents), [inv.agents, filter.agent]);
+  const agents = useMemo(() => (filter.agents.length ? inv.agents.filter((a) => filter.agents.includes(a.id)) : inv.agents), [inv.agents, filter.agents]);
   const effective = useMemo(() => ({ ...filter, query }), [filter, query]);
   const rows = useMemo(() => filterSkills(inv.skills, effective), [inv.skills, effective]);
   const groups = useMemo(() => groupByOrigin(rows), [rows]);
-  const counts = useMemo(() => countFacets(inv.skills, filter.agent), [inv.skills, filter.agent]);
-  const filtered = filter.query.trim() !== '' || filter.agent !== null || filter.states.length > 0 || filter.origins.length > 0;
+  const counts = useMemo(() => countFacets(inv.skills, filter.agents), [inv.skills, filter.agents]);
+  const filtered = filter.query.trim() !== '' || filter.agents.length > 0 || filter.states.length > 0 || filter.origins.length > 0;
 
   // a skill that disappeared from disk leaves the selection
   useEffect(() => {
@@ -152,6 +171,9 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  const placeSkill = inv.skills.find((s) => s.name === place.open?.data.skill);
+  const placeAgent = inv.agents.find((a) => a.id === place.open?.data.agent);
+
   const visibleNames = useMemo(() => rows.map((s) => s.name), [rows]);
   const allVisibleSelected = visibleNames.length > 0 && visibleNames.every((n) => selected.has(n));
   const someVisibleSelected = visibleNames.some((n) => selected.has(n));
@@ -187,21 +209,24 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
         }
       />
 
-      <Toolbar inv={inv} filter={filter} setFilter={setFilter} counts={counts} searchRef={searchRef} filtered={filtered} />
+      <Toolbar inv={inv} filter={filter} setFilter={setFilter} counts={counts} searchRef={searchRef} filtered={filtered} view={view} onView={pickView} />
 
       {/* relative: the sr-only labels in cells (absolute) stay inside the scrolling panel instead of widening the page */}
       <div className="matrix-panel panel relative mt-3 overflow-x-auto xl:overflow-x-visible">
+        {view === 'tree' ? (
+          <SkillTree inv={inv} skills={rows} chosen={filter.agents} searching={query.trim() !== ''} openSkill={openSkill} onOpen={openDetail} />
+        ) : (
         <table
           className="matrix table-fixed border-separate border-spacing-0 text-sm"
           // the skill column keeps at least 13rem; narrow screens scroll sideways
-          style={{ width: `max(100%, ${2.5 + 13 + agents.length * (agents.length > 1 ? 8.5 : 12)}rem)` }}
+          style={{ width: `max(100%, ${2.5 + 13 + agents.length * (agents.length > 2 ? 8.5 : 12.5)}rem)` }}
           aria-label="Skills por agente"
         >
           <colgroup>
             <col className="w-10" />
             <col />
             {agents.map((a) => (
-              <col key={a.id} className={agents.length > 1 ? "w-[8.5rem]" : "w-[12rem]"} />
+              <col key={a.id} className={agents.length > 2 ? 'w-[8.5rem]' : 'w-[12.5rem]'} />
             ))}
           </colgroup>
           <thead>
@@ -273,6 +298,7 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
                       open={openSkill === s.name}
                       onSelect={toggleRow}
                       onCell={onCell}
+                      onPlace={place.toggle}
                       onOpen={openDetail}
                     />
                   ))}
@@ -280,6 +306,7 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
             );
           })}
         </table>
+        )}
         {rows.length === 0 && (
           <EmptyState
             icon={filtered ? SearchX : Sparkles}
@@ -293,13 +320,16 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
             }
           >
             {filtered
-              ? 'Tente outro termo, ou tire um filtro de estado ou de origem.'
+              ? 'Tente outro termo, ou tire um filtro de agente, de estado ou de origem.'
               : 'As pastas de skills dos agentes estão vazias. Uma skill criada em ~/.agents/skills aparece aqui sozinha.'}
           </EmptyState>
         )}
       </div>
 
       {selected.size > 0 && <BatchBar inv={inv} skills={selectedSkills} onClear={() => setSelected(new Set())} />}
+      {place.open && placeSkill && placeAgent && (
+        <CellPopover inv={inv} skill={placeSkill} agent={placeAgent} anchor={place.open.anchor} onClose={place.close} onDetail={openDetail} />
+      )}
       {openSkill !== null && <SkillDrawer inv={inv} name={openSkill} onClose={() => selectSkill(null)} onSelect={selectSkill} />}
       {creating && <NewSkillDialog agents={inv.agents} onClose={() => setCreating(false)} onCreated={selectSkill} />}
     </>
@@ -310,14 +340,14 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
 
 type Facets = { states: Record<CellState, number>; origins: Record<Origin, number> };
 
-/** How many skills each filter chip would match (states counted in the chosen agent, or in any agent). */
-function countFacets(skills: Skill[], agent: string | null): Facets {
+/** How many skills each filter chip would match (states counted in the chosen agents, or in any agent). */
+function countFacets(skills: Skill[], agents: string[]): Facets {
   const states = Object.fromEntries(STATE_ORDER.map((s) => [s, 0])) as Record<CellState, number>;
   const origins = Object.fromEntries(ORIGIN_ORDER.map((o) => [o, 0])) as Record<Origin, number>;
   for (const s of skills) {
-    origins[skillOrigin(s)] += 1;
+    if (concernsAgents(s, agents)) origins[skillOrigin(s)] += 1;
     const seen = new Set<CellState>();
-    for (const c of agent ? [s.cells[agent]] : Object.values(s.cells)) for (const st of c?.states ?? []) seen.add(st);
+    for (const c of cellsOf(s, agents)) for (const st of c?.states ?? []) seen.add(st);
     for (const st of seen) states[st] += 1;
   }
   return { states, origins };
@@ -332,6 +362,8 @@ function Toolbar({
   counts,
   searchRef,
   filtered,
+  view,
+  onView,
 }: {
   inv: Inventory;
   filter: MatrixFilter;
@@ -339,8 +371,10 @@ function Toolbar({
   counts: Facets;
   searchRef: RefObject<HTMLInputElement | null>;
   filtered: boolean;
+  view: SkillsView;
+  onView: (v: SkillsView) => void;
 }) {
-  const agentName = inv.agents.find((a) => a.id === filter.agent)?.name;
+  const agentNames = inv.agents.filter((a) => filter.agents.includes(a.id)).map((a) => a.name);
   return (
     <div className="flex flex-col gap-2.5" role="search" aria-label="Filtros das skills">
       <div className="flex flex-wrap items-center gap-2">
@@ -370,16 +404,16 @@ function Toolbar({
             </span>
           )}
         </label>
-        <div className="flex items-center gap-0.5 rounded-md border border-line bg-surface p-0.5" role="group" aria-label="Agente">
-          <SegButton pressed={filter.agent === null} onClick={() => setFilter((f) => ({ ...f, agent: null }))}>
+        <div className="flex items-center gap-0.5 rounded-md border border-line bg-surface p-0.5" role="group" aria-label="Agentes">
+          <SegButton pressed={filter.agents.length === 0} onClick={() => setFilter((f) => ({ ...f, agents: [] }))}>
             Todos
           </SegButton>
           {inv.agents.map((a) => (
             <SegButton
               key={a.id}
-              pressed={filter.agent === a.id}
-              onClick={() => setFilter((f) => ({ ...f, agent: f.agent === a.id ? null : a.id }))}
-              title={`Só ${a.name}: a coluna dele, e o filtro de estado vale para ele`}
+              pressed={filter.agents.includes(a.id)}
+              onClick={() => setFilter((f) => ({ ...f, agents: toggleIn(f.agents, a.id) }))}
+              title={`${filter.agents.includes(a.id) ? `Tirar ${a.name} do` : `Incluir ${a.name} no`} filtro. Dá para marcar mais de um agente`}
             >
               <AgentIcon id={a.id} color={a.color} size="sm" />
               <span className="hidden lg:inline">{a.name}</span>
@@ -387,10 +421,20 @@ function Toolbar({
             </SegButton>
           ))}
         </div>
+        <div className="flex items-center gap-0.5 rounded-md border border-line bg-surface p-0.5" role="group" aria-label="Visualização">
+          <SegButton pressed={view === 'table'} onClick={() => onView('table')} title="Skills em linhas, agentes em colunas">
+            <Table2 size={13} aria-hidden />
+            Tabela
+          </SegButton>
+          <SegButton pressed={view === 'tree'} onClick={() => onView('tree')} title="Skills pela pasta onde estão guardadas">
+            <ListTree size={13} aria-hidden />
+            Árvore
+          </SegButton>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <ChipGroup label={agentName ? `Estado no ${agentName}` : 'Estado'}>
+        <ChipGroup label={agentNames.length ? `Estado no ${listOr.format(agentNames)}` : 'Estado'} info={<StateGuide />}>
           {STATE_ORDER.filter((s) => counts.states[s] > 0 || filter.states.includes(s)).map((s) => (
             <Chip key={s} pressed={filter.states.includes(s)} onClick={() => setFilter((f) => ({ ...f, states: toggleIn(f.states, s) }))} title={STATE_META[s].hint}>
               <StateBadge state={s} count={counts.states[s]} />
@@ -418,10 +462,11 @@ function Toolbar({
   );
 }
 
-function ChipGroup({ label, children }: { label: string; children: ReactNode }) {
+function ChipGroup({ label, info, children }: { label: string; info?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-1" role="group" aria-label={label}>
-      <span className="mr-1 text-2xs font-medium text-fg-3">{label}</span>
+      <span className="text-xs font-medium text-fg-2">{label}</span>
+      {info ?? <span className="w-1" />}
       {children}
     </div>
   );
@@ -453,6 +498,8 @@ function SegButton({ pressed, onClick, title, children }: { pressed: boolean; on
 
 // ---------- rows ----------
 
+type OnPlace = (anchor: HTMLElement, at: { skill: string; agent: string }) => void;
+
 const Row = memo(function Row({
   skill,
   agents,
@@ -460,6 +507,7 @@ const Row = memo(function Row({
   open,
   onSelect,
   onCell,
+  onPlace,
   onOpen,
 }: {
   skill: Skill;
@@ -468,6 +516,7 @@ const Row = memo(function Row({
   open: boolean;
   onSelect: (name: string) => void;
   onCell: (req: OpRequest) => void;
+  onPlace: OnPlace;
   onOpen: (name: string) => void;
 }) {
   const description = skill.copies.find((c) => c.frontmatter.description)?.frontmatter.description;
@@ -477,16 +526,22 @@ const Row = memo(function Row({
       <td className="pl-3">
         <Checkbox checked={selected} label={`Selecionar ${skill.name}`} onChange={() => onSelect(skill.name)} />
       </td>
-      <th scope="row" className="max-w-0 py-1.5 pr-3 text-left font-normal">
+      <th scope="row" className="max-w-0 pr-3 text-left font-normal">
         <span className="flex items-center gap-1.5">
+          {/* name and description are one target */}
           <button
             type="button"
-            className="skill-link truncate font-medium text-fg"
+            className="skill-open min-w-0 flex-1 py-2 text-left"
             aria-current={open ? 'true' : undefined}
+            aria-label={`Abrir o detalhe de ${skill.name}`}
             onClick={() => onOpen(skill.name)}
-            title={`Abrir o detalhe de ${skill.name}`}
           >
-            {skill.name}
+            <span className="skill-link block truncate font-medium text-fg">{skill.name}</span>
+            {description && (
+              <span className="block truncate text-xs text-fg-3" title={description}>
+                {description}
+              </span>
+            )}
           </button>
           {problems.length > 0 && (
             <TriangleAlert size={12} className="shrink-0 text-warn" aria-label={`Alerta: ${problems.join('; ')}`}>
@@ -494,20 +549,29 @@ const Row = memo(function Row({
             </TriangleAlert>
           )}
         </span>
-        {description && (
-          <span className="block truncate text-xs text-fg-3" title={description}>
-            {description}
-          </span>
-        )}
       </th>
       {agents.map((a) => (
-        <MatrixCell key={a.id} skill={skill} agent={a} onCell={onCell} />
+        <MatrixCell key={a.id} skill={skill} agent={a} labelled={agents.length <= 2} onCell={onCell} onPlace={onPlace} />
       ))}
     </tr>
   );
 });
 
-function MatrixCell({ skill, agent, onCell }: { skill: Skill; agent: AgentInfo; onCell: (req: OpRequest) => void }) {
+/** Switch (when it applies) and state. The state is a button: it says where the skill is and opens it in the editor. */
+function MatrixCell({
+  skill,
+  agent,
+  labelled,
+  onCell,
+  onPlace,
+}: {
+  skill: Skill;
+  agent: AgentInfo;
+  /** few columns: there is room for the state's name */
+  labelled: boolean;
+  onCell: (req: OpRequest) => void;
+  onPlace: OnPlace;
+}) {
   const cell = skill.cells[agent.id];
   const action = cellAction(cell, agent, hasSharedCopy(skill));
   const states = cell?.states ?? ['off'];
@@ -527,11 +591,22 @@ function MatrixCell({ skill, agent, onCell }: { skill: Skill; agent: AgentInfo; 
             onClick={() => onCell({ op: action, skill: skill.name, agent: agent.id })}
           />
         )}
-        <span className="flex items-center gap-0.5">
+        {/* keeps the states of a column aligned, with or without a switch */}
+        {!action && agent.writable && states.length <= 2 && <span className="w-7 shrink-0" aria-hidden />}
+        <button
+          type="button"
+          className="cell-state"
+          data-off={states.every((s) => s === 'off') || undefined}
+          aria-haspopup="dialog"
+          aria-expanded="false"
+          aria-label={`${skill.name} no ${agent.name}: ${states.map((s) => STATE_META[s].label).join(', ')}. Ver onde está`}
+          title={`${states.map((s) => STATE_META[s].label).join(', ')}: ver onde está`}
+          onClick={(e) => onPlace(e.currentTarget, { skill: skill.name, agent: agent.id })}
+        >
           {states.map((s) => (
-            <StateBadge key={s} state={s} compact />
+            <StateBadge key={s} state={s} compact={!labelled || states.length > 1} plain />
           ))}
-        </span>
+        </button>
       </span>
     </td>
   );

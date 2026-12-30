@@ -3,6 +3,7 @@
  * the requests a batch sends. No React here, so it is tested on its own.
  */
 import { resolvePosix } from '../preview';
+import { STATE_ORDER } from '../states';
 import type { AgentId, AgentInfo, Cell, CellState, OpRequest, Skill, SkillCopy } from '../types';
 
 export type Origin = 'shared' | 'own' | 'external' | 'plugin';
@@ -46,8 +47,55 @@ export function skillOrigin(skill: Skill): Origin {
   return 'own';
 }
 
-export type MatrixFilter = { query: string; agent: AgentId | null; states: CellState[]; origins: Origin[] };
-export const EMPTY_FILTER: MatrixFilter = { query: '', agent: null, states: [], origins: [] };
+export type SkillsView = 'table' | 'tree';
+const VIEW_KEY = 'agent-hub.skills-view';
+
+export function loadView(storage?: Pick<Storage, 'getItem'>): SkillsView {
+  try {
+    return (storage ?? localStorage).getItem(VIEW_KEY) === 'tree' ? 'tree' : 'table';
+  } catch {
+    return 'table';
+  }
+}
+
+export function saveView(v: SkillsView, storage?: Pick<Storage, 'setItem'>): void {
+  try {
+    (storage ?? localStorage).setItem(VIEW_KEY, v);
+  } catch {
+    /* storage blocked: the view just won't be remembered */
+  }
+}
+
+/** `agents` empty means every agent. */
+export type MatrixFilter = { query: string; agents: AgentId[]; states: CellState[]; origins: Origin[] };
+export const EMPTY_FILTER: MatrixFilter = { query: '', agents: [], states: [], origins: [] };
+
+const FILTER_KEY = 'agent-hub.skills-filter';
+
+const known = <T,>(v: unknown, valid: readonly T[]): T[] => (Array.isArray(v) ? valid.filter((x) => v.includes(x)) : []);
+
+/** The filter saved in this browser (localStorage). The search text is not kept; unknown values are dropped. */
+export function loadFilter(agentIds: readonly AgentId[], storage?: Pick<Storage, 'getItem'>): MatrixFilter {
+  try {
+    const v = JSON.parse((storage ?? localStorage).getItem(FILTER_KEY) ?? 'null') as Partial<Record<keyof MatrixFilter, unknown>> | null;
+    return {
+      query: '',
+      agents: known(v?.agents, agentIds),
+      states: known(v?.states, STATE_ORDER),
+      origins: known(v?.origins, ORIGIN_ORDER),
+    };
+  } catch {
+    return EMPTY_FILTER;
+  }
+}
+
+export function saveFilter({ agents, states, origins }: MatrixFilter, storage?: Pick<Storage, 'setItem'>): void {
+  try {
+    (storage ?? localStorage).setItem(FILTER_KEY, JSON.stringify({ agents, states, origins }));
+  } catch {
+    /* storage blocked: the filter just won't be remembered */
+  }
+}
 
 /** lower case, no accents, single spaces */
 export const fold = (s: string) =>
@@ -69,8 +117,17 @@ function haystack(skill: Skill): string {
   return h;
 }
 
+/** The skill's cells in the chosen agents, or in every agent when none is chosen. */
+export const cellsOf = (skill: Skill, agents: AgentId[]): (Cell | undefined)[] =>
+  agents.length ? agents.map((a) => skill.cells[a]) : Object.values(skill.cells);
+
+/** One of the chosen agents sees the skill, or could: a shared copy can be turned on. */
+export const concernsAgents = (skill: Skill, agents: AgentId[]): boolean =>
+  agents.length === 0 || hasSharedCopy(skill) || cellsOf(skill, agents).some((c) => c?.states.some((st) => st !== 'off'));
+
 /**
- * Search (name and description), state (in the chosen agent, or in any agent), origin. Empty parts match all.
+ * Search (name and description), agents, state (in one of the chosen agents, or in any agent), origin. Empty parts
+ * match all. A state filter decides alone which rows concern the agents, so "Inativa" can list what they don't see.
  * Keeps the order it was given.
  */
 export function filterSkills(skills: Skill[], f: MatrixFilter): Skill[] {
@@ -79,9 +136,8 @@ export function filterSkills(skills: Skill[], f: MatrixFilter): Skill[] {
   return skills.filter((s) => {
     if (f.origins.length && !f.origins.includes(skillOrigin(s))) return false;
     if (f.states.length) {
-      const cells = f.agent ? [s.cells[f.agent]] : Object.values(s.cells);
-      if (!cells.some((c) => c?.states.some((st) => f.states.includes(st)))) return false;
-    }
+      if (!cellsOf(s, f.agents).some((c) => c?.states.some((st) => f.states.includes(st)))) return false;
+    } else if (!concernsAgents(s, f.agents)) return false;
     if (terms.length) {
       const h = haystack(s);
       if (!terms.every((t) => h.includes(t))) return false;

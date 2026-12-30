@@ -27,6 +27,7 @@ import { DiffView } from '../components/DiffView';
 import { EditPane, useDraft } from '../components/EditPane';
 import { Markdown } from '../components/lazy';
 import { usePreview } from '../components/PreviewDialog';
+import { OpenEditorButton } from '../components/SkillPlace';
 import { StateBadge } from '../components/StateBadge';
 import { EmptyState, ErrorState, Tag, fullDate, plural, relativeTime } from '../components/ui';
 import { mayLeave, useLeaveGuard } from '../nav';
@@ -320,7 +321,10 @@ function Facts({ skill, copy, inv }: { skill: Skill; copy: SkillCopy; inv: Inven
   return (
     <dl className="facts grid grid-cols-1 gap-x-4 gap-y-0.5 sm:grid-cols-[8.5rem_1fr] sm:gap-y-2 text-sm">
       <dt>Caminho</dt>
-      <dd className="font-mono text-xs">{t(copy.path)}</dd>
+      <dd className="flex items-start gap-2">
+        <span className="min-w-0 pt-0.5 font-mono text-xs">{t(copy.path)}</span>
+        <OpenEditorButton copy={copy} compact label={skill.name} />
+      </dd>
       {copy.isLink && (
         <>
           <dt>Aponta para</dt>
