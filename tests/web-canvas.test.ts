@@ -146,6 +146,16 @@ describe('library board', () => {
     expect(overlaps(libraryModel(ix, both))).toEqual([]);
   });
 
+  it('a skill shown again leaves its usual slot to one that was moved there', () => {
+    const ix = indexCatalog(catalog());
+    let b = settleLibrary(ix, show(empty, r('t1', 't2')));
+    const slot = b.positions['skill:t1']!;
+    b = movePlaces(ix, hide(b, ['t1']), { 'skill:t2': slot });
+    b = settleLibrary(ix, show(b, r('t1')));
+    expect(b.positions['skill:t2']).toEqual(slot);
+    expect(overlaps(libraryModel(ix, b))).toEqual([]);
+  });
+
   it('ticking the skills of a big package one by one never moves the ones already there', () => {
     const ix = indexCatalog(catalog());
     let b = empty;

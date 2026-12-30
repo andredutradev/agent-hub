@@ -232,21 +232,22 @@ function placeSkills(ix: Index, board: Board, objects: Map<string, Point>): Plac
   const out: Placed = {};
   const pending = new Map<string, string[]>();
   for (const { id } of board.shown) {
+    const saved = board.positions[skillNode(id)];
+    if (saved) out[skillNode(id)] = saved;
+  }
+  const kept = Object.values(out).map((p) => ({ ...p, ...SKILL }));
+  for (const { id } of board.shown) {
     const node = skillNode(id);
-    const saved = board.positions[node];
-    if (saved) {
-      out[node] = saved;
-      continue;
-    }
+    if (out[node]) continue;
     const skill = ix.skill(id);
     const owner = skill?.package ? `pkg:${skill.package}` : ix.cat.playbooks.filter((p) => p.refs.some((r) => r.id === id || r.skillId === id)).map((p) => `pb:${p.name}`)[0];
     const list = skill?.package ? ix.refsOfPackage(skill.package) : [];
     const slot = list.findIndex((r) => r.id === skill?.id);
     const center = owner === undefined ? undefined : objects.get(owner);
-    if (center && slot >= 0 && hasSlots(list.length)) {
-      const o = rings(list.length)[slot]!;
-      out[node] = { x: center.x + o.x, y: center.y + o.y };
-    } else pending.set(owner ?? '', [...(pending.get(owner ?? '') ?? []), node]);
+    const o = center && slot >= 0 && hasSlots(list.length) ? rings(list.length)[slot]! : null;
+    const p = center && o && { x: center.x + o.x, y: center.y + o.y };
+    if (p && !covered(p, kept)) out[node] = p;
+    else pending.set(owner ?? '', [...(pending.get(owner ?? '') ?? []), node]);
   }
   for (const [owner, ids] of pending) {
     const taken = [...[...objects].map(([, p]) => ({ ...p, ...OBJECT })), ...Object.values(out).map((p) => ({ ...p, ...SKILL }))];

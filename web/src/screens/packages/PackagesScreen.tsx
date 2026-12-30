@@ -21,6 +21,7 @@ import {
   isUnsaved,
   libraryModel,
   livesIn,
+  mergeRefs,
   movePlaces,
   removeItems,
   restoreItems,
@@ -302,10 +303,11 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
             (c) => setSaved((s) => s && s.name === name && s.refs === refs ? { ...s, after: c.playbooks.find((p) => p.name === name)?.hash ?? null } : s),
             () => setSaved(null),
           );
-          // the lines stay as they are: another window may have added some since
-          updateStored((s) => ({
+          // the file and what another window did meanwhile, merged: neither side's lines are lost
+          const base = refs.map((r) => r.id);
+          update((s) => ({
             ...s,
-            tabs: s.tabs.map((t) => (t.id === at ? { ...t, folders: t.folders.map((x) => (x.id === f.id ? { ...x, playbook: disk?.name ?? f.name, base: refs.map((r) => r.id) } : x)) } : t)),
+            tabs: s.tabs.map((t) => (t.id === at ? { ...t, folders: t.folders.map((x) => (x.id === f.id ? { ...x, playbook: name, refs: mergeRefs(x.base, x.refs, refs), base } : x)) } : t)),
           }));
         },
       },
@@ -376,7 +378,7 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
     if (nodeIds.length) removeFromTab(skills, nodeIds.flatMap((n) => (n.startsWith('folder:') ? [n.slice(7)] : [])));
   };
   const arrange = () => {
-    const before = board.positions;
+    const before = Object.fromEntries(model.nodes.map((n) => [n.id, n.pos]));
     setBoard((b) => ({ ...b, positions: tab ? arrangeTab({ ...tab, board: b }) : {} }));
     setFitKey((k) => k + 1);
     toast({ kind: 'info', title: 'Canva organizado', action: { label: 'Desfazer', onClick: () => setBoard((b) => ({ ...b, positions: { ...b.positions, ...before } })) } });

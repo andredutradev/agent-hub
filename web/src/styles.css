@@ -1084,6 +1084,7 @@ body:has(.canvas-details) .toasts {
   width: 0.875rem;
   height: 0.875rem;
   border: 2px solid var(--bg);
+  border-radius: 999px;
   background: var(--info);
   opacity: 0;
   transition: opacity 150ms var(--ease-out-expo);

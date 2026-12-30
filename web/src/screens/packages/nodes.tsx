@@ -37,7 +37,7 @@ const ObjectView = memo(function ObjectView({ id, data }: NodeProps<ObjectNode>)
       <span className="min-w-0 flex-1">
         <span className="line-clamp-2 font-medium text-fg [overflow-wrap:anywhere]">{node.label}</span>
         <span className="num block truncate text-xs text-fg-2">
-          {node.status && node.status !== 'saved' ? STATUS_LABEL[node.status] : countLabel(node.total)}
+          {node.status && node.status !== 'saved' ? STATUS_LABEL[node.status].split(',')[0] : countLabel(node.total)}
         </span>
       </span>
       {kind !== 'folder' && node.total > 0 && (

@@ -6,6 +6,8 @@ import type { CanvasState } from '../../types';
 const SAVE_AFTER_MS = 400;
 const RETRY_MS = 5000;
 type Change = (s: CanvasState) => CanvasState;
+/** An undo can run after its screen closed: whoever is open now has to hear about it. */
+const SAVED_ELSEWHERE = 'agent-hub:canvas-saved';
 
 /**
  * The canvas kept on the server: loaded once, saved by itself shortly after each change, one request at a time.
@@ -22,6 +24,7 @@ export function useCanvas(): { state: CanvasState | null; error: ApiError | null
   const pending = useRef<Change[]>([]);
   const saving = useRef(false);
   const failed = useRef(false);
+  const mounted = useRef(true);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = useCallback(async () => {
@@ -52,6 +55,7 @@ export function useCanvas(): { state: CanvasState | null; error: ApiError | null
       rev.current = (await post<{ rev: number }>('/api/canvas', { rev: rev.current, library, tabs })).rev;
       pending.current = pending.current.slice(sent.length);
       failed.current = false;
+      if (!mounted.current) window.dispatchEvent(new Event(SAVED_ELSEWHERE));
     };
     try {
       await post1().catch(async (e: unknown) => {
@@ -88,12 +92,17 @@ export function useCanvas(): { state: CanvasState | null; error: ApiError | null
 
   // leaving the screen or hiding the window saves right away; coming back shows what other windows did
   useEffect(() => {
+    mounted.current = true;
+    const onSaved = () => void load().catch(() => {});
+    window.addEventListener(SAVED_ELSEWHERE, onSaved);
     const onVisible = () => {
       if (document.visibilityState === 'hidden') void save();
       else if (!pending.current.length && !saving.current) load().catch(() => {});
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      mounted.current = false;
+      window.removeEventListener(SAVED_ELSEWHERE, onSaved);
       document.removeEventListener('visibilitychange', onVisible);
       void save();
     };

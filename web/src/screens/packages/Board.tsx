@@ -135,6 +135,7 @@ function Flow({ model, active, editable, viewport, selected, fitKey, onSelect, o
 
   /** `held`: everything the person is moving. What was selected before does not count: a drag drops that selection. */
   const begin = (id: string, held: string[], at?: Point) => {
+    endKeys();
     const along = new Set([id, ...held].flatMap((x) => followers(model, x)));
     const all = new Map(nodes.map((x) => [x.id, { ...x.position }]));
     // an area is not one of `nodes`: it follows from its members

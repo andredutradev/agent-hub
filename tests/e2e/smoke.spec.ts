@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { readFile, rename } from 'node:fs/promises';
+import { readFile, rename, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { buildE2eHome } from '../helpers/e2eHome.js';
@@ -604,4 +604,58 @@ test('canva em janela estreita: o objeto aberto continua Ã  vista e os avisos nÃ
     });
     expect(free, await b.innerText()).toBe(true);
   }
+});
+
+test('linha acrescentada por fora ao PLAYBOOK.md sobrevive a salvar de novo', async ({ page }) => {
+  await openPackages(page);
+  await page.getByRole('button', { name: 'Nova aba' }).click();
+  await newFolder(page, 'por-fora');
+  await addTo(page, 'unslop', 'por-fora');
+  await object(page, 'por-fora').click();
+  await confirmSave(page);
+  const side = panel(page, 'por-fora');
+  await expect(side.getByText('Salvo', { exact: true })).toBeVisible();
+  await page.waitForTimeout(1200);
+  await addTo(page, 'antialgorithm', 'por-fora');
+  await expect(page.locator('.react-flow__edge')).toHaveCount(2);
+
+  const file = join(home, 'dev/skill-packages/playbooks/por-fora/PLAYBOOK.md');
+  const line = '| `design-taste` | `design/taste` | [SKILL.md](../../design/taste/skills/taste-skill/SKILL.md) |';
+  await writeFile(file, (await readFile(file, 'utf8')).replace('<!-- /agent-hub:skills -->', `${line}\n<!-- /agent-hub:skills -->`));
+  await expect(page.locator('.react-flow__edge')).toHaveCount(3);
+  await object(page, 'por-fora').click();
+  await confirmSave(page);
+  await expect(side.getByText('Salvo', { exact: true })).toBeVisible();
+  await page.waitForTimeout(1200);
+  await expect(side.getByText('Salvo', { exact: true })).toBeVisible();
+  await expect(page.locator('.react-flow__edge')).toHaveCount(3);
+  const text = await readFile(file, 'utf8');
+  for (const n of ['unslop', 'antialgorithm', 'design-taste']) expect(text).toContain(`\`${n}\``);
+});
+
+test('canva: seta e logo em seguida arrastar salva os dois; desfazer vale depois de sair da tela', async ({ page }) => {
+  await openPackages(page);
+  await object(page, 'everything').click();
+  await page.waitForTimeout(600);
+  await object(page, 'everything').focus();
+  await page.keyboard.press('ArrowDown');
+  await drag(page, object(page, 'everything'), { x: 40, y: 50 });
+  await page.waitForTimeout(900);
+  const place = await placeOf(object(page, 'everything'));
+  await page.goto('about:blank');
+  await openPackages(page);
+  expect(await placeOf(object(page, 'everything'))).toBe(place);
+
+  await page.getByRole('button', { name: 'Nova aba' }).click();
+  await newFolder(page, 'ida-e-volta');
+  await page.getByRole('button', { name: 'Fechar a lista de skills' }).click();
+  await object(page, 'ida-e-volta').click();
+  await page.getByRole('button', { name: 'Tirar da aba' }).click();
+  await expect(object(page, 'ida-e-volta')).toHaveCount(0);
+  const nav = page.getByRole('navigation');
+  await nav.getByRole('button', { name: 'Skills', exact: true }).click();
+  await nav.getByRole('button', { name: 'Pacotes', exact: true }).click();
+  await expect(page.getByRole('tab', { name: /Aba/ }).last()).toBeVisible();
+  await page.getByRole('button', { name: 'Desfazer', exact: true }).last().click();
+  await expect(object(page, 'ida-e-volta')).toBeVisible();
 });
