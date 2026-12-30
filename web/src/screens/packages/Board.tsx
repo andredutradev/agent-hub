@@ -11,15 +11,14 @@ import {
   type Edge,
   type Viewport,
 } from '@xyflow/react';
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import type { Point } from '../../types';
 import { areaRect, countLabel, followers, neighbours, OBJECT, SKILL, STATUS_LABEL, type BoardModel } from './canvas-data';
 import { nodeTypes, ToggleContext, type AreaNode, type ObjectNode } from './nodes';
 import { DRAG_TYPE } from './SkillTray';
 
-const LABELS: Partial<AriaLabelConfig> = {
-  'node.a11yDescription.default': 'Enter abre os detalhes. As setas movem o objeto.',
-  'node.a11yDescription.keyboardDisabled': 'Enter abre os detalhes. As setas movem o objeto; Delete tira do canva.',
+const labels = (editable: boolean): Partial<AriaLabelConfig> => ({
+  'node.a11yDescription.default': `Enter abre os detalhes, e Enter de novo leva até eles. Com os detalhes abertos, as setas movem o objeto e Delete tira ${editable ? 'da aba' : 'a skill do canva'}.`,
   'node.a11yDescription.ariaLiveMessage': ({ x, y }) => `Objeto movido para ${Math.round(x)}, ${Math.round(y)}`,
   'edge.a11yDescription.default': 'Enter seleciona a ligação. Delete desfaz.',
   'controls.ariaLabel': 'Controles do canva',
@@ -28,7 +27,8 @@ const LABELS: Partial<AriaLabelConfig> = {
   'controls.fitView.ariaLabel': 'Ver tudo',
   'controls.interactive.ariaLabel': 'Travar o canva',
   'handle.ariaLabel': 'Ponto de ligação',
-};
+});
+const LABELS = { tab: labels(true), library: labels(false) };
 
 export type BoardProps = {
   model: BoardModel;
@@ -59,8 +59,22 @@ const nodeAt = (x: number, y: number) =>
     .map((el) => el.closest<HTMLElement>('.react-flow__node:not(.react-flow__node-area)')?.dataset.id)
     .find((id) => id !== undefined) ?? null;
 
+/** How far right of its middle the free part of the canvas is, when a side panel covers some of it (narrow windows). */
+function hiddenShift(stage: HTMLElement | null): number {
+  if (!stage) return 0;
+  const r = stage.getBoundingClientRect();
+  let [left, right] = [r.left, r.right];
+  for (const el of document.querySelectorAll('.canvas-side')) {
+    const b = el.getBoundingClientRect();
+    if (b.width === 0) continue;
+    if (b.left <= r.left) left = Math.max(left, b.right);
+    else right = Math.min(right, b.left);
+  }
+  return right - left < 120 ? 0 : (left + right - r.left - r.right) / 2;
+}
+
 /** The model's nodes, keeping what React Flow knows about the ones already there (measurements, selection, drag). */
-function toNodes(model: BoardModel, active: Set<string>, editable: boolean, prev: ObjectNode[]): ObjectNode[] {
+function toNodes(model: BoardModel, active: Set<string>, editable: boolean, prev: ObjectNode[], keyed = false): ObjectNode[] {
   const old = new Map(prev.map((n) => [n.id, n]));
   return model.nodes.map((n): ObjectNode => {
     const before = old.get(n.id);
@@ -71,7 +85,7 @@ function toNodes(model: BoardModel, active: Set<string>, editable: boolean, prev
       ...before,
       id: n.id,
       type: skill ? 'skill' : 'object',
-      position: before?.dragging ? before.position : n.pos,
+      position: before && (before.dragging || keyed) ? before.position : n.pos,
       initialWidth: (skill ? SKILL : OBJECT).w,
       initialHeight: (skill ? SKILL : OBJECT).h,
       data: { node: n, active: isActive, linkable: editable },
@@ -95,10 +109,12 @@ function Flow({ model, active, editable, viewport, selected, fitKey, onSelect, o
   const [nodes, setNodes, onNodesChange] = useNodesState<ObjectNode>(useState(() => toNodes(model, active, editable, []))[0]);
   const [hovered, setHovered] = useState<string | null>(null);
   const [pickedEdges, setPickedEdges] = useState<Set<string>>(new Set());
-  const drag = useRef<{ from: Point; start: Map<string, Point> } | null>(null);
+  /** A move in progress: the object held, where everything was, and what goes along with it. */
+  const drag = useRef<{ from: Point; all: Map<string, Point>; start: Map<string, Point> } | null>(null);
+  const stage = useRef<HTMLDivElement>(null);
 
   // the model decides which nodes exist and where
-  useEffect(() => setNodes((prev) => toNodes(model, active, editable, prev)), [model, active, editable, setNodes]);
+  useEffect(() => setNodes((prev) => toNodes(model, active, editable, prev, keyTimer.current !== null)), [model, active, editable, setNodes]);
 
   /** Saves every place, not only the moved one: nothing else shifts when the library grows. */
   const commit = useCallback(
@@ -106,11 +122,37 @@ function Flow({ model, active, editable, viewport, selected, fitKey, onSelect, o
     [onMove],
   );
 
-  // arrow keys move without a drag: saved once they pause
-  const latest = useRef(nodes);
-  latest.current = nodes;
+  const begin = (id: string, at?: Point) => {
+    // an area is not one of `nodes`: it follows from its members
+    const held = id.startsWith('area') ? [] : nodes.filter((x) => x.id === id || x.selected);
+    const along = new Set([id, ...held.map((x) => x.id)].flatMap((x) => followers(model, x)));
+    const all = new Map(nodes.map((x) => [x.id, { ...x.position }]));
+    drag.current = { from: { ...(at ?? all.get(id) ?? { x: 0, y: 0 }) }, all, start: new Map([...all].filter(([k]) => along.has(k) && !held.some((x) => x.id === k))) };
+  };
+  /** Brings the followers to the same distance as the object held. */
+  const carry = (id: string, at?: Point) => {
+    const d = drag.current;
+    if (!d || d.start.size === 0) return;
+    setNodes((prev) => {
+      const now = at ?? prev.find((x) => x.id === id)?.position ?? d.from;
+      const [dx, dy] = [now.x - d.from.x, now.y - d.from.y];
+      return prev.map((x) => (d.start.has(x.id) ? { ...x, position: { x: d.start.get(x.id)!.x + dx, y: d.start.get(x.id)!.y + dy } } : x));
+    });
+  };
+
+  // arrow keys move without a drag: saved once they pause, or when the board closes
+  const latest = useRef({ nodes, commit });
+  latest.current = { nodes, commit };
   const keyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => void (keyTimer.current && clearTimeout(keyTimer.current)), []);
+  const endKeys = useCallback(() => {
+    if (!keyTimer.current) return;
+    clearTimeout(keyTimer.current);
+    keyTimer.current = null;
+    drag.current = null;
+    latest.current.commit(latest.current.nodes);
+  }, []);
+  // a layout effect, to run before the screen's last save
+  useLayoutEffect(() => endKeys, [endKeys]);
 
   const areas = useMemo(() => {
     const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -134,6 +176,7 @@ function Flow({ model, active, editable, viewport, selected, fitKey, onSelect, o
     return [...areas, ...own] as (AreaNode | ObjectNode)[];
   }, [areas, nodes, near, selected]);
 
+  const names = useMemo(() => new Map(model.nodes.map((n) => [n.id, n.label])), [model]);
   const edges = useMemo(
     () =>
       model.edges.map((e): Edge => ({
@@ -148,44 +191,94 @@ function Flow({ model, active, editable, viewport, selected, fitKey, onSelect, o
         focusable: editable,
         deletable: editable,
         interactionWidth: editable ? 16 : 0,
+        ariaLabel: `Ligação entre ${names.get(e.source)} e ${names.get(e.target)}`,
         className: `line-${e.kind}${near && (e.source === focus || e.target === focus) ? ' near' : ''}`,
       })),
-    [model.edges, near, focus, editable, pickedEdges],
+    [model.edges, names, near, focus, editable, pickedEdges],
   );
 
-  const centered = useRef(center?.key);
+  // the panel closed: nothing stays selected behind it, or Delete would act on something that looks closed
+  useEffect(() => {
+    if (selected === null) setNodes((prev) => (prev.some((n) => n.selected) ? prev.map((n) => ({ ...n, selected: false })) : prev));
+  }, [selected, setNodes]);
+
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => void (mounted.current = false);
+  }, []);
+  const saveView = () => mounted.current && onViewport(flow.getViewport());
+  const saveViewRef = useRef(saveView);
+  saveViewRef.current = saveView;
+
+  const centered = useRef<number | null>(null);
+  const ready = flow.viewportInitialized;
   useEffect(() => {
     const node = center && model.nodes.find((n) => n.id === center.id);
-    if (!node || centered.current === center.key) return;
+    if (!ready || !node || centered.current === center.key) return;
     centered.current = center.key;
     // a side panel may be opening in the same click: wait for the canvas to have its new size
-    setTimeout(() => void flow.setCenter(node.pos.x, node.pos.y, { zoom: Math.max(flow.getZoom(), 0.8), duration: ANIM() }), 60);
-  }, [center, model, flow]);
+    setTimeout(() => {
+      const zoom = Math.max(flow.getZoom(), 0.8);
+      void flow.setCenter(node.pos.x - hiddenShift(stage.current) / zoom, node.pos.y, { zoom, duration: ANIM() }).then(() => saveViewRef.current());
+    }, 60);
+  }, [center, model, flow, ready]);
 
-  const firstFit = useRef(true);
+  const fitted = useRef(fitKey);
   useEffect(() => {
-    if (firstFit.current) {
-      firstFit.current = false;
-      return;
-    }
-    const t = setTimeout(() => void flow.fitView({ ...FIT, duration: ANIM() }), 60);
+    if (fitted.current === fitKey) return;
+    const t = setTimeout(() => {
+      fitted.current = fitKey;
+      void flow.fitView({ ...FIT, duration: ANIM() }).then(() => saveViewRef.current());
+    }, 60);
     return () => clearTimeout(t);
   }, [fitKey, flow]);
+
+  /** The buttons move the view without an event of their own. */
+  const savedZoom = () => void setTimeout(() => saveViewRef.current(), 100);
 
   const onKeyDown = (e: KeyboardEvent) => {
     const id = (e.target as HTMLElement).classList.contains('react-flow__node') ? (e.target as HTMLElement).dataset.id : undefined;
     if (!id) return;
-    if (e.key === 'Enter') onSelect(id);
+    if (e.key === 'Enter') {
+      if (id === selected) document.querySelector<HTMLElement>('[data-panel-title]')?.focus();
+      else onSelect(id);
+    }
     if (e.key.startsWith('Arrow')) {
       if (keyTimer.current) clearTimeout(keyTimer.current);
-      keyTimer.current = setTimeout(() => commit(latest.current), 300);
+      else begin(id);
+      keyTimer.current = setTimeout(endKeys, 300);
+      // React Flow moves the object itself right after this
+      setTimeout(() => carry(id));
     }
+  };
+
+  const drop = (held: ObjectNode, dragged: ObjectNode[]) => {
+    const all = drag.current?.all;
+    drag.current = null;
+    const skills = dragged.filter((x) => x.id.startsWith('skill:'));
+    if (editable && all && skills.length === dragged.length) {
+      const over = [held, ...skills].map((s) => flow.getIntersectingNodes({ id: s.id }).find((x) => x.id.startsWith('folder:'))).find((x) => x !== undefined);
+      if (over) {
+        // dropped on a folder: linked, and back where they were instead of hidden under it
+        const ids = new Set(skills.map((s) => s.id));
+        setNodes((prev) => prev.map((x) => (ids.has(x.id) ? { ...x, position: all.get(x.id) ?? x.position, dragging: false } : x)));
+        for (const id of ids) onLink(id, over.id);
+        return;
+      }
+    }
+    // the last move is still in the state updater
+    const at = new Map(dragged.map((x) => [x.id, x.position]));
+    setNodes((prev) => {
+      queueMicrotask(() => commit(prev.map((x) => (at.has(x.id) ? { ...x, position: at.get(x.id)! } : x))));
+      return prev;
+    });
   };
 
   const hasDrag = (e: DragEvent) => e.dataTransfer.types.includes(DRAG_TYPE);
 
   return (
-    <div className="canvas-board" data-focus={near ? '' : undefined} onKeyDownCapture={onKeyDown}>
+    <div ref={stage} className="canvas-board" data-focus={near ? '' : undefined} onKeyDownCapture={onKeyDown}>
       <ToggleContext.Provider value={onToggle}>
         <ReactFlow<AreaNode | ObjectNode, Edge>
           nodes={shownNodes}
@@ -198,36 +291,12 @@ function Flow({ model, active, editable, viewport, selected, fitKey, onSelect, o
           onPaneClick={() => onSelect(null)}
           onNodeMouseEnter={(_, n) => n.type !== 'area' && setHovered(n.id)}
           onNodeMouseLeave={() => setHovered(null)}
-          onNodeDragStart={(_, n) => {
-            const ids = new Set(followers(model, n.id));
-            drag.current = { from: { ...n.position }, start: new Map(nodes.filter((x) => ids.has(x.id) && !x.selected).map((x) => [x.id, x.position])) };
-          }}
-          onNodeDrag={(_, n) => {
-            const d = drag.current;
-            if (!d || d.start.size === 0) return;
-            const dx = n.position.x - d.from.x;
-            const dy = n.position.y - d.from.y;
-            setNodes((prev) => prev.map((x) => (d.start.has(x.id) ? { ...x, position: { x: d.start.get(x.id)!.x + dx, y: d.start.get(x.id)!.y + dy } } : x)));
-          }}
-          onNodeDragStop={(_, n) => {
-            const start = drag.current?.from;
-            drag.current = null;
-            if (editable && n.id.startsWith('skill:') && start) {
-              const over = flow.getIntersectingNodes({ id: n.id }).find((x) => x.id.startsWith('folder:'));
-              if (over) {
-                // dropped on a folder: linked, and back where it was instead of hidden under it
-                setNodes((prev) => prev.map((x) => (x.id === n.id ? { ...x, position: start, dragging: false } : x)));
-                onLink(n.id, over.id);
-                return;
-              }
-            }
-            // the followers' last move is still in the state updater
-            setNodes((prev) => {
-              queueMicrotask(() => commit(prev.map((x) => (x.id === n.id ? { ...x, position: n.position } : x))));
-              return prev;
-            });
-          }}
-          onSelectionDragStop={() => setNodes((prev) => (queueMicrotask(() => commit(prev)), prev))}
+          onNodeDragStart={(_, n) => begin(n.id, n.position)}
+          onNodeDrag={(_, n) => carry(n.id, { ...n.position })}
+          onNodeDragStop={(_, n, dragged) => drop(n as ObjectNode, dragged as ObjectNode[])}
+          onSelectionDragStart={(_, ns) => ns[0] && begin(ns[0].id, ns[0].position)}
+          onSelectionDrag={(_, ns) => ns[0] && carry(ns[0].id, { ...ns[0].position })}
+          onSelectionDragStop={(_, ns) => ns[0] && drop(ns[0] as ObjectNode, ns as ObjectNode[])}
           onConnectEnd={(e, c) => {
             if (!c.fromNode) return;
             const p = 'changedTouches' in e ? e.changedTouches[0]! : e;
@@ -235,6 +304,8 @@ function Flow({ model, active, editable, viewport, selected, fitKey, onSelect, o
             if (to && to !== c.fromNode.id) onLink(c.fromNode.id, to);
           }}
           onBeforeDelete={async ({ nodes: ns, edges: es }) => {
+            // the key is heard on the whole page: only a person who is on the canvas means its objects
+            if (!stage.current?.contains(document.activeElement) || document.querySelector('dialog[open]')) return false;
             const ids = ns.filter((n) => n.type !== 'area').map((n) => n.id);
             // React Flow adds every line of a deleted node: only the lines picked by themselves count
             onDelete(ids, es.filter((x) => !ids.includes(x.source) && !ids.includes(x.target)).map(({ source, target }) => ({ source, target })));
@@ -262,11 +333,11 @@ function Flow({ model, active, editable, viewport, selected, fitKey, onSelect, o
           connectionMode={ConnectionMode.Loose}
           connectionRadius={36}
           deleteKeyCode={['Backspace', 'Delete']}
-          ariaLabelConfig={LABELS}
+          ariaLabelConfig={editable ? LABELS.tab : LABELS.library}
           aria-label="Canva de pacotes"
         >
           <Background gap={24} size={1} />
-          <Controls showInteractive={false} position="bottom-left" fitViewOptions={FIT} />
+          <Controls showInteractive={false} position="bottom-left" fitViewOptions={FIT} onZoomIn={savedZoom} onZoomOut={savedZoom} onFitView={savedZoom} />
         </ReactFlow>
       </ToggleContext.Provider>
     </div>

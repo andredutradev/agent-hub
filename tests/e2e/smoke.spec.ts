@@ -1,12 +1,15 @@
 import { expect, test, type Page } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { readFile, rename } from 'node:fs/promises';
 import { createServer } from 'node:net';
+import { join } from 'node:path';
 import { buildE2eHome } from '../helpers/e2eHome.js';
 
 let server: ChildProcess | undefined;
 let cleanup: (() => Promise<void>) | undefined;
 let base = '';
 let token = '';
+let home = '';
 
 async function freePort(): Promise<number> {
   for (;;) {
@@ -25,6 +28,7 @@ async function freePort(): Promise<number> {
 test.beforeAll(async () => {
   const fake = await buildE2eHome();
   cleanup = fake.cleanup;
+  home = fake.home;
   const port = await freePort();
   server = spawn('npx', ['tsx', 'server/index.ts'], {
     env: { ...process.env, AGENT_HUB_HOME: fake.home, AGENT_HUB_NO_OPEN: '1', AGENT_HUB_PORT: String(port), NODE_ENV: 'test' },
@@ -200,6 +204,21 @@ test('biblioteca: move um pacote com suas skills e guarda a posição; mostra as
   await expect(page.locator('.react-flow__node-skill')).toHaveCount(3);
   await expect(page.locator('.react-flow__edge')).toHaveCount(6);
   await page.keyboard.press('Escape');
+  await expect(page.locator('.canvas-side')).toHaveCount(0);
+
+  // pelo teclado: Enter abre, as setas movem, Esc fecha e o foco volta ao objeto
+  const pkg = object(page, 'antialgorithm');
+  const start = await placeOf(pkg);
+  await pkg.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.canvas-side')).toHaveCount(1);
+  const keyed = saved(page);
+  await page.keyboard.press('ArrowRight');
+  await keyed;
+  expect(await placeOf(pkg)).not.toBe(start);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.canvas-side')).toHaveCount(0);
+  await expect(pkg).toBeFocused();
 
   const before = { pkg: await placeOf(object(page, 'unslop')), skill: await placeOf(skill(page, 'unslop')) };
   const done = saved(page);
@@ -315,4 +334,163 @@ test('tela Skills: pacotes na tabela e na árvore, ativar e desativar com desfaz
   await expect(tree.getByRole('button', { name: 'explain', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Limpar filtros' }).first().click();
   await page.getByRole('group', { name: 'Visualização' }).getByRole('button', { name: 'Tabela' }).click();
+});
+
+// ---------- found in review ----------
+
+const newFolder = async (page: Page, name: string) => {
+  await page.getByRole('button', { name: 'Nova pasta', exact: true }).click();
+  await page.getByLabel('Nome', { exact: true }).fill(name);
+  await page.getByRole('button', { name: 'Criar pasta' }).click();
+  await expect(object(page, name)).toBeVisible();
+  await page.waitForTimeout(500); // slides to the middle
+};
+/** Puts a skill in a folder with the button of the list. */
+const addTo = async (page: Page, skillName: string, folder: string) => {
+  const tray = page.getByRole('complementary', { name: 'Lista de skills' });
+  await tray.getByRole('searchbox').fill(skillName);
+  await tray.getByRole('button', { name: `Adicionar ${skillName} a uma pasta` }).click();
+  await page.getByRole('checkbox', { name: folder }).check();
+  await page.keyboard.press('Escape');
+};
+const confirmSave = async (page: Page) => {
+  await page.getByRole('button', { name: 'Salvar pasta' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirmar', exact: true }).click();
+};
+const panel = (page: Page, name: string) => page.getByRole('complementary', { name: `Detalhes de ${name}` });
+const view = (page: Page) => page.locator('.react-flow__viewport').evaluate((e) => (e as HTMLElement).style.transform);
+
+test('canva: guarda o enquadramento e só apaga com o foco no canva', async ({ page }) => {
+  await openPackages(page);
+  await page.getByRole('button', { name: 'Nova aba' }).click();
+  await newFolder(page, 'foco');
+  await page.getByRole('button', { name: 'Fechar a lista de skills' }).click();
+
+  const done = saved(page);
+  await page.mouse.move(700, 600);
+  await page.mouse.wheel(150, 90);
+  await done;
+  const kept = await view(page);
+  await page.getByRole('tab', { name: 'Biblioteca' }).click();
+  await expect(object(page, 'unslop')).toBeVisible();
+  await page.getByRole('tab', { name: /Aba/ }).last().click();
+  await expect(object(page, 'foco')).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(await view(page)).toBe(kept);
+
+  // atrás da prévia
+  await object(page, 'foco').click();
+  await page.getByRole('button', { name: 'Salvar pasta' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(object(page, 'foco')).toBeVisible();
+  // com o painel fechado no X
+  await page.getByRole('button', { name: 'Fechar detalhes' }).click();
+  await page.keyboard.press('Backspace');
+  await page.waitForTimeout(200);
+  await expect(object(page, 'foco')).toBeVisible();
+  // com ela aberta, sim, e dá para desfazer
+  await object(page, 'foco').click();
+  await page.keyboard.press('Backspace');
+  await expect(object(page, 'foco')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Desfazer', exact: true }).last().click();
+  await expect(object(page, 'foco')).toBeVisible();
+});
+
+test('canva: soltar várias skills numa pasta liga todas; as setas levam as skills junto; tirar da aba tem desfazer', async ({ page }) => {
+  await openPackages(page);
+  await page.getByRole('button', { name: 'Nova aba' }).click();
+  await newFolder(page, 'varias');
+  const tray = page.getByRole('complementary', { name: 'Lista de skills' });
+  for (const [i, n] of ['tdd', 'review'].entries()) {
+    await tray.getByRole('searchbox').fill(n);
+    await tray.locator('.tray-item').first().dragTo(page.locator('.react-flow__pane'), { targetPosition: { x: 120, y: 140 + i * 90 } });
+    await expect(skill(page, n)).toBeVisible();
+  }
+  await page.getByRole('button', { name: 'Fechar a lista de skills' }).click();
+  await skill(page, 'tdd').click();
+  await skill(page, 'review').click({ modifiers: ['Meta'] });
+  await page.waitForTimeout(400);
+  const from = (await skill(page, 'review').boundingBox())!;
+  const to = (await object(page, 'varias').boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await expect(page.locator('.react-flow__edge')).toHaveCount(2);
+
+  await page.locator('.react-flow__pane').click({ position: { x: 20, y: 300 } });
+  const was = await placeOf(skill(page, 'tdd'));
+  await object(page, 'varias').focus();
+  await page.keyboard.press('Enter');
+  const done = saved(page);
+  await page.keyboard.press('ArrowDown');
+  await done;
+  expect(await placeOf(skill(page, 'tdd'))).not.toBe(was);
+
+  await skill(page, 'tdd').click();
+  await page.getByRole('button', { name: 'Tirar da aba' }).click();
+  await expect(page.locator('.react-flow__edge')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Desfazer', exact: true }).last().click();
+  await expect(page.locator('.react-flow__edge')).toHaveCount(2);
+});
+
+test('duas janelas: nenhuma perde o que fez, e a pasta salva continua salva', async ({ page, context }) => {
+  await openPackages(page);
+  await page.getByRole('button', { name: 'Nova aba' }).click();
+  const first = saved(page);
+  await newFolder(page, 'janela-b');
+  await first;
+  await addTo(page, 'unslop', 'janela-b');
+  await page.waitForTimeout(700);
+
+  const other = await context.newPage();
+  await openPackages(other);
+  const moved = saved(other);
+  await drag(other, object(other, 'understand'), { x: 40, y: 60 });
+  await moved;
+  const place = await placeOf(object(other, 'understand'));
+
+  await object(page, 'janela-b').click();
+  await confirmSave(page);
+  await expect(panel(page, 'janela-b').getByText('Salvo', { exact: true })).toBeVisible();
+  await page.waitForTimeout(1500);
+  await expect(panel(page, 'janela-b').getByText('Salvo', { exact: true })).toBeVisible();
+  await page.getByRole('tab', { name: 'Biblioteca' }).click();
+  await expect(object(page, 'janela-b')).toBeVisible();
+  expect(await placeOf(object(page, 'understand'))).toBe(place);
+  await other.close();
+});
+
+test('skill movida para dentro da pasta continua a mesma, e não trava os próximos salvamentos', async ({ page }) => {
+  await openPackages(page);
+  await page.getByRole('button', { name: 'Nova aba' }).click();
+  await newFolder(page, 'com-arquivos');
+  await addTo(page, 'explain', 'com-arquivos');
+  await addTo(page, 'antialgorithm', 'com-arquivos');
+  await object(page, 'com-arquivos').click();
+  await confirmSave(page);
+  const side = panel(page, 'com-arquivos');
+  await expect(side.getByText('Salvo', { exact: true })).toBeVisible();
+
+  const lib = join(home, 'dev/skill-packages');
+  await rename(join(lib, 'dev/understand/plugin/skills/explain'), join(lib, 'playbooks/com-arquivos/explain'));
+  await expect(side.getByText('nesta pasta')).toBeVisible();
+  await expect(side.getByText('Salvo', { exact: true })).toBeVisible();
+  await expect(page.locator('.react-flow__node-skill')).toHaveCount(2);
+
+  for (const n of ['antialgorithm', 'unslop']) {
+    if (n === 'unslop') await addTo(page, n, 'com-arquivos');
+    else await side.getByRole('button', { name: `Desligar ${n} da pasta` }).click();
+    await object(page, 'com-arquivos').click();
+    await confirmSave(page);
+    await expect(side.getByText('Salvo', { exact: true })).toBeVisible();
+    await page.waitForTimeout(600);
+  }
+  const text = await readFile(join(lib, 'playbooks/com-arquivos/PLAYBOOK.md'), 'utf8');
+  expect(text).toContain('`unslop`');
+  expect(text).toContain('`explain`');
+  expect(text).not.toContain('antialgorithm');
 });

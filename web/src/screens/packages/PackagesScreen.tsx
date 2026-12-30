@@ -18,15 +18,20 @@ import {
   hide,
   indexCatalog,
   isOpen,
-  isShown,
   isUnsaved,
   libraryModel,
-  removeSkills,
+  livesIn,
+  movePlaces,
+  removeItems,
+  restoreItems,
+  settleLibrary,
+  settleTab,
   show,
   skillIdOfNode,
   skillNode,
   syncDrafts,
   tabModel,
+  type Index,
   type SkillRef,
 } from './canvas-data';
 import { FolderDialog } from './FolderDialog';
@@ -37,6 +42,8 @@ import { useCanvas } from './useCanvas';
 const Board = lazy(() => import('./Board'));
 const LIBRARY = 'library';
 const TAB_KEY = 'agent-hub.canvas-tab';
+/** The server keeps no more than this. */
+const MAX_TABS = 50;
 const newId = () => crypto.randomUUID().slice(0, 13);
 
 function loadTab(): string {
@@ -96,14 +103,17 @@ function NoLibrary({ root, present }: { root: string | null; present: boolean })
 }
 
 /** What was just saved, shown as on disk until the catalog that has it arrives. */
-type Saved = { name: string; description: string; refs: SkillRef[]; before: string | null };
+type Saved = { name: string; description: string; refs: SkillRef[]; before: string | null; after: string | null };
 
 function withSaved(cat: Catalog, saved: Saved | null): Catalog {
   if (!saved) return cat;
   const ids = new Set(cat.skills.map((s) => s.id));
-  const info = { name: saved.name, title: saved.name, description: saved.description, editable: true, hash: null, refs: saved.refs.map((r) => ({ ...r, skillId: ids.has(r.id) ? r.id : null })) };
+  const info = { name: saved.name, title: saved.name, description: saved.description, editable: true, hash: saved.after, refs: saved.refs.map((r) => ({ ...r, skillId: ids.has(r.id) ? r.id : null })) };
   return { ...cat, playbooks: [...cat.playbooks.filter((p) => p.name !== saved.name), info] };
 }
+
+/** What came into the tab gets a place of its own right away. */
+const settledTab = (ix: Index, before: CanvasTab, after: CanvasTab): CanvasTab => (after.board.shown === before.board.shown && after.folders === before.folders ? after : settleTab(ix, after));
 
 function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog: Catalog; inv: Inventory | undefined; state: CanvasState; update: (fn: (s: CanvasState) => CanvasState) => void }) {
   const preview = usePreview();
@@ -113,9 +123,9 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
   useEffect(() => {
     setSaved((s) => {
       const now = s && catalog.playbooks.find((p) => p.name === s.name);
-      return now && now.hash !== s.before ? null : s;
+      return now && (now.hash !== s.before || now.hash === s.after) ? null : s;
     });
-  }, [catalog]);
+  }, [catalog, saved]);
   const ix = useMemo(() => indexCatalog(withSaved(catalog, saved)), [catalog, saved]);
   // drafts follow the disk here, and reach the canvas file with the person's next change
   const state = useMemo(() => syncDrafts(stored, ix), [stored, ix]);
@@ -128,6 +138,8 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
   const [tray, setTray] = useState(false);
   const [fitKey, setFitKey] = useState(0);
   const [center, setCenter] = useState<{ id: string; key: number } | null>(null);
+  const centers = useRef(0);
+  const centerOn = (id: string) => setCenter({ id, key: ++centers.current });
   const [dialog, setDialog] = useState<{ folder: DraftFolder | null } | null>(null);
   const [renaming, setRenaming] = useState(false);
 
@@ -156,15 +168,19 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
 
   const setBoard = useCallback(
     (fn: (b: CanvasTab['board']) => CanvasTab['board']) =>
-      update((s) => (current === LIBRARY ? { ...s, library: fn(s.library) } : { ...s, tabs: s.tabs.map((t) => (t.id === current ? { ...t, board: fn(t.board) } : t)) })),
-    [update, current],
+      update((s) => {
+        if (current !== LIBRARY) return { ...s, tabs: s.tabs.map((t) => (t.id === current ? settledTab(ix, t, { ...t, board: fn(t.board) }) : t)) };
+        const library = fn(s.library);
+        return { ...s, library: library.shown === s.library.shown ? library : settleLibrary(ix, library) };
+      }),
+    [update, current, ix],
   );
-  const setTab = useCallback((fn: (t: CanvasTab) => CanvasTab) => update((s) => ({ ...s, tabs: s.tabs.map((t) => (t.id === current ? fn(t) : t)) })), [update, current]);
+  const setTab = useCallback((fn: (t: CanvasTab) => CanvasTab) => update((s) => ({ ...s, tabs: s.tabs.map((t) => (t.id === current ? settledTab(ix, t, fn(t)) : t)) })), [update, current, ix]);
 
   // ---------- library ----------
 
   const refsOf = (nodeId: string): SkillRef[] =>
-    nodeId.startsWith('pkg:') ? ix.refsOfPackage(nodeId.slice(4)) : (ix.playbook(nodeId.slice(3))?.refs ?? []).map(({ id, name, skillId }) => ({ id: skillId && !isShown(board, id) && isShown(board, skillId) ? skillId : id, name }));
+    nodeId.startsWith('pkg:') ? ix.refsOfPackage(nodeId.slice(4)) : (ix.playbook(nodeId.slice(3))?.refs ?? []).map(({ id, name, skillId }) => ({ id: skillId ?? id, name }));
   const visibleOf = (nodeId: string) => model.edges.filter((e) => e.source === nodeId).map((e) => skillIdOfNode(e.target)!);
 
   const select = (nodeId: string | null) => {
@@ -184,7 +200,7 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
   };
   const reveal = (nodeId: string) => {
     setSelected(nodeId);
-    setCenter((c) => ({ id: nodeId, key: (c?.key ?? 0) + 1 }));
+    centerOn(nodeId);
   };
   const revealSkill = (r: SkillRef) => {
     setBoard((b) => show(b, [r]));
@@ -193,15 +209,20 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
 
   // ---------- tabs ----------
 
-  const newTab = (folder?: DraftFolder): string => {
+  /** False when there is no room for one more. */
+  const newTab = (folder?: DraftFolder): boolean => {
+    if (state.tabs.length >= MAX_TABS) {
+      toast({ kind: 'info', title: `O canva guarda até ${MAX_TABS} abas`, detail: 'Feche uma aba para abrir outra. As pastas já salvas continuam no disco.' });
+      return false;
+    }
     const id = newId();
     update((s) => {
       let n = s.tabs.length + 1;
       while (s.tabs.some((t) => t.name === `Aba ${n}`)) n++;
-      return { ...s, tabs: [...s.tabs, { id, name: `Aba ${n}`, board: { positions: {}, shown: [] }, folders: folder ? [folder] : [] }] };
+      return { ...s, tabs: [...s.tabs, settleTab(ix, { id, name: `Aba ${n}`, board: { positions: {}, shown: [] }, folders: folder ? [folder] : [] })] };
     });
     go(id);
-    return id;
+    return true;
   };
   const closeTab = (t: CanvasTab) => {
     const drafts = t.folders.filter((f) => isUnsaved(f, ix));
@@ -217,10 +238,9 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
       return;
     }
     const p = ix.playbook(name)!;
-    const refs = p.refs.map(({ id, name: n }) => ({ id, name: n }));
+    const refs = refsOf(`pb:${name}`);
     const folder: DraftFolder = { id: newId(), name: name.slice(0, 64), description: p.description, refs, playbook: name, base: refs.map((r) => r.id) };
-    newTab(folder);
-    setSelected(`folder:${folder.id}`);
+    if (newTab(folder)) setSelected(`folder:${folder.id}`);
   };
 
   // ---------- folders ----------
@@ -230,22 +250,38 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
     if (editing) return setTab((t) => ({ ...t, folders: t.folders.map((f) => (f.id === editing.id ? { ...f, name, description } : f)) }));
     const folder: DraftFolder = { id: newId(), name, description, refs: [], playbook: null, base: [] };
     if (tab) setTab((t) => ({ ...t, folders: [...t.folders, folder] }));
-    else newTab(folder);
+    else if (!newTab(folder)) return;
     // next step: skills to put in it, with room to drop them
     setTray(true);
     setSelected(null);
-    setCenter((c) => ({ id: `folder:${folder.id}`, key: (c?.key ?? 0) + 1 }));
+    centerOn(`folder:${folder.id}`);
   };
   const saveFolder = (f: DraftFolder) => {
     const disk = f.playbook === null ? undefined : ix.playbook(f.playbook);
-    // a reference the file does not have yet must be the skill's own id (it may have moved since it was linked)
-    const refs = f.refs.map((r) => (disk?.refs.some((d) => d.id === r.id) ? r : { id: ix.skill(r.id)?.id ?? r.id, name: r.name }));
+    if (disk && disk.hash === null) {
+      toast({ kind: 'info', title: 'Ainda lendo o que acabou de ser salvo', detail: 'Tente de novo em um instante.' });
+      return;
+    }
+    // a line the file already has goes by the id it was written with, and stays as written
+    const written = (id: string) => disk?.refs.find((d) => (d.skillId ?? d.id) === id)?.id;
+    const lost = f.refs.filter((r) => !ix.skill(r.id) && !written(r.id));
+    if (lost.length) {
+      toast({ kind: 'error', title: 'Há skills que não estão mais na pasta de pacotes', detail: `Desligue da pasta antes de salvar: ${lost.map((r) => r.name).join(', ')}.` });
+      return;
+    }
+    const refs = f.refs;
     const at = current;
     preview.open(
-      { requests: [{ op: 'savePlaybook', name: disk?.name ?? f.name, description: f.description, refs: refs.map((r) => r.id), baseHash: disk?.hash ?? null }] },
+      { requests: [{ op: 'savePlaybook', name: disk?.name ?? f.name, description: f.description, refs: refs.map((r) => written(r.id) ?? r.id), baseHash: disk?.hash ?? null }] },
       {
         onDone: () => {
-          setSaved({ name: disk?.name ?? f.name, description: f.description, refs, before: disk?.hash ?? null });
+          const name = disk?.name ?? f.name;
+          setSaved({ name, description: f.description, refs, before: disk?.hash ?? null, after: null });
+          // the file's new hash: what a next save starts from, and how to tell the catalog that already has it
+          get<Catalog>('/api/packages').then(
+            (c) => setSaved((s) => s && s.name === name && s.refs === refs ? { ...s, after: c.playbooks.find((p) => p.name === name)?.hash ?? null } : s),
+            () => setSaved(null),
+          );
           updateStored((s) => ({
             ...s,
             tabs: s.tabs.map((t) => (t.id === at ? { ...t, folders: t.folders.map((x) => (x.id === f.id ? { ...x, refs, playbook: disk?.name ?? f.name, base: refs.map((r) => r.id) } : x)) } : t)),
@@ -254,19 +290,39 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
       },
     );
   };
-  const removeFolder = (id: string) => {
-    const f = tab?.folders.find((x) => x.id === id);
-    if (!tab || !f) return;
-    const at = tab.id;
-    // its skills stay on the board
-    setTab((t) => ({ ...t, board: show(t.board, f.refs), folders: t.folders.filter((x) => x.id !== id) }));
+  /** Takes skills and folders off the tab in one step, with one undo. */
+  const removeFromTab = (skillIds: string[], folderIds: string[]) => {
+    if (!tab) return;
+    const { ids, stuck } = split(skillIds, tab.folders.filter((f) => !folderIds.includes(f.id)));
+    if (stuck.length) explainStuck(stuck);
+    if (!ids.length && !folderIds.length) return;
+    const before = tab;
+    const gone = [...before.folders.filter((f) => folderIds.includes(f.id)).map((f) => f.name), ...ids.map(nameOf)];
+    const inFolders = before.folders.filter((f) => !folderIds.includes(f.id) && f.refs.some((r) => ids.includes(r.id))).map((f) => f.name);
+    setTab((t) => removeItems(t, ids, folderIds));
     setSelected(null);
     toast({
       kind: 'info',
-      title: `${f.name} saiu da aba`,
-      ...(f.playbook !== null ? { detail: 'A pasta continua no disco.' } : {}),
-      action: { label: 'Desfazer', onClick: () => update((s) => ({ ...s, tabs: s.tabs.map((t) => (t.id === at && !t.folders.some((x) => x.id === f.id) ? { ...t, folders: [...t.folders, f] } : t)) })) },
+      title: gone.length === 1 ? `${gone[0]} saiu da aba` : `${gone.length} itens saíram da aba`,
+      ...(inFolders.length
+        ? { detail: `Também saiu de: ${inFolders.join(', ')}.` }
+        : before.folders.some((f) => folderIds.includes(f.id) && f.playbook !== null)
+          ? { detail: 'A pasta continua no disco.' }
+          : {}),
+      action: { label: 'Desfazer', onClick: () => update((s) => ({ ...s, tabs: s.tabs.map((t) => (t.id === before.id ? restoreItems(t, before, ids, folderIds) : t)) })) },
     });
+  };
+  const nameOf = (id: string) => ix.skill(id)?.name ?? model.nodes.find((n) => n.id === skillNode(id))?.label ?? id;
+  /** Skills whose files are inside one of the folders cannot leave it from here: the disk would bring them back. */
+  const split = (ids: string[], from: DraftFolder[]) => {
+    const stuck = ids.filter((id) => from.some((f) => f.refs.some((r) => r.id === id) && livesIn(f, id, ix)));
+    return { ids: ids.filter((id) => !stuck.includes(id)), stuck };
+  };
+  const explainStuck = (ids: string[]) =>
+    toast({ kind: 'info', title: `${ids.map(nameOf).join(', ')}: guardada dentro da pasta`, detail: 'Os arquivos da skill estão na própria pasta do playbook. Para desligar, tire-os de lá.' });
+  const unlink = (folderId: string, id: string) => {
+    if (split([id], (tab?.folders ?? []).filter((f) => f.id === folderId)).stuck.length) explainStuck([id]);
+    else setTab((t) => disconnect(t, folderId, id));
   };
 
   // ---------- canvas events ----------
@@ -290,12 +346,13 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
   };
   const remove = (nodeIds: string[], edges: { source: string; target: string }[]) => {
     const skills = nodeIds.flatMap((n) => skillIdOfNode(n) ?? []);
-    if (!tab) return skills.length ? setBoard((b) => hide(b, skills)) : undefined;
-    if (skills.length || edges.length) {
-      setTab((t) => edges.reduce((x, e) => disconnect(x, e.source.slice(7), skillIdOfNode(e.target)!), removeSkills(t, skills)));
+    if (!tab) {
+      if (skills.length) setBoard((b) => hide(b, skills));
+      if (selected && nodeIds.includes(selected)) setSelected(null);
+      return;
     }
-    for (const n of nodeIds) if (n.startsWith('folder:')) removeFolder(n.slice(7));
-    if (selected && nodeIds.includes(selected)) setSelected(null);
+    for (const e of edges) unlink(e.source.slice(7), skillIdOfNode(e.target)!);
+    if (nodeIds.length) removeFromTab(skills, nodeIds.flatMap((n) => (n.startsWith('folder:') ? [n.slice(7)] : [])));
   };
   const arrange = () => {
     const before = board.positions;
@@ -313,22 +370,40 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
     setFitKey((k) => k + 1);
   };
 
+  // narrow windows have room for one panel: the details cover the list until they close
+  const toggleTray = () => {
+    const covered = tray && selected !== null && window.matchMedia('(width < 64rem)').matches;
+    if (covered || !tray) {
+      if (window.matchMedia('(width < 64rem)').matches) setSelected(null);
+      setTray(true);
+    } else setTray(false);
+  };
+
+  /** Closes the panel. The keyboard goes back to the object it described, unless it is already somewhere else. */
+  const closeDetails = () => {
+    if (selected === null) return;
+    setSelected(null);
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(selected)}"]`)?.focus();
+    });
+  };
+
   // Esc closes the panel, unless something on top of it takes it
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open], [popover]:popover-open')) return;
-      setSelected(null);
+      closeDetails();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  });
 
   const taken = useMemo(() => new Set([...ix.cat.playbooks.map((p) => p.name), ...state.tabs.flatMap((t) => t.folders.map((f) => f.name))]), [ix, state.tabs]);
 
   // ---------- what is selected ----------
 
   const node = selected === null ? undefined : model.nodes.find((n) => n.id === selected);
-  const close = () => setSelected(null);
+  const close = closeDetails;
   const pick = (r: SkillRef) => revealSkill(r);
   let details = null;
   if (node?.kind === 'skill') {
@@ -341,7 +416,7 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
         inv={inv}
         links={model.edges.filter((e) => e.target === node.id).map((e) => ({ id: e.source, label: model.nodes.find((n) => n.id === e.source)!.label }))}
         folders={
-          tab && <FolderChecks skill={{ id, name: node.label }} folders={tab.folders} onToggle={(f, on) => setTab((t) => (on ? connect(t, f, [{ id, name: node.label }]) : disconnect(t, f, id)))} />
+          tab && <FolderChecks skill={{ id, name: node.label }} folders={tab.folders} onToggle={(f, on) => (on ? setTab((t) => connect(t, f, [{ id, name: node.label }])) : unlink(f, id))} />
         }
         onSelect={reveal}
         onHide={() => remove([node.id], [])}
@@ -359,8 +434,9 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
         onSave={() => saveFolder(f)}
         onRename={() => setDialog({ folder: f })}
         onPick={pick}
-        onUnlink={(id) => setTab((t) => disconnect(t, f.id, id))}
-        onRemove={() => removeFolder(f.id)}
+        inside={new Set(f.refs.filter((r) => livesIn(f, r.id, ix)).map((r) => r.id))}
+        onUnlink={(id) => unlink(f.id, id)}
+        onRemove={() => removeFromTab([], [f.id])}
         onClose={close}
       />
     );
@@ -372,6 +448,7 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
         group={groupLabel(node.id.slice(4).split('/').slice(0, -1).join('/'))}
         playbook={node.kind === 'playbook' ? ix.playbook(node.label) : undefined}
         refs={refsOf(node.id)}
+        lost={new Set(refsOf(node.id).filter((r) => !ix.skill(r.id)).map((r) => r.id))}
         shown={shown}
         onShow={(r) => setBoard((b) => show(b, r))}
         onHide={(ids) => setBoard((b) => hide(b, ids))}
@@ -417,7 +494,7 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
             <LayoutDashboard size={13} aria-hidden />
             Organizar
           </button>
-          <button type="button" className="btn btn-outline" aria-pressed={tray} onClick={() => setTray((v) => !v)}>
+          <button type="button" className="btn btn-outline" aria-pressed={tray} onClick={toggleTray}>
             <List size={13} aria-hidden />
             Skills
           </button>
@@ -435,7 +512,7 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
             shown={shown}
             folders={tab ? tab.folders : null}
             onPick={(s) => revealSkill({ id: s.id, name: s.name })}
-            onLink={(s, folderId, on) => setTab((t) => (on ? connect(t, folderId, [{ id: s.id, name: s.name }]) : disconnect(t, folderId, s.id)))}
+            onLink={(s, folderId, on) => (on ? setTab((t) => connect(t, folderId, [{ id: s.id, name: s.name }])) : unlink(folderId, s.id))}
             onClose={() => setTray(false)}
           />
         )}
@@ -453,7 +530,7 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
                 center={center}
                 onSelect={select}
                 onToggle={toggle}
-                onMove={(positions) => setBoard((b) => ({ ...b, positions: { ...b.positions, ...positions } }))}
+                onMove={(positions) => setBoard((b) => (tab ? { ...b, positions: { ...b.positions, ...positions } } : movePlaces(ix, b, positions)))}
                 onViewport={(viewport) => setBoard((b) => ({ ...b, viewport }))}
                 onLink={link}
                 onDropSkill={dropSkill}

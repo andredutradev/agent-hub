@@ -14,10 +14,10 @@ import { FEW, STATUS_LABEL, usesOf, type FolderStatus, type SkillRef, type Use }
 /** The panel on the right: what is selected on the canvas. */
 export function SidePanel({ title, kind, onClose, children, footer }: { title: string; kind: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
   return (
-    <aside className="canvas-side right-0 w-[min(22rem,100%)] border-l" aria-label={`Detalhes de ${title}`}>
+    <aside className="canvas-side canvas-details right-0 w-[min(22rem,100%)] border-l" aria-label={`Detalhes de ${title}`}>
       <div className="flex items-start gap-3 border-b border-line py-3 pr-3 pl-4">
         <div className="min-w-0 flex-1">
-          <h2 className="text-base font-semibold tracking-[-0.01em] text-fg [overflow-wrap:anywhere]">{title}</h2>
+          <h2 tabIndex={-1} data-panel-title className="text-base font-semibold tracking-[-0.01em] text-fg outline-none focus-visible:underline [overflow-wrap:anywhere]">{title}</h2>
           <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-fg-2">{kind}</p>
         </div>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Fechar detalhes" title="Fechar (Esc)">
@@ -161,7 +161,7 @@ export function SkillPanel({
           {skill && <OpenEditorButton copy={skill.copy} />}
           <button type="button" className="btn btn-ghost" onClick={onHide}>
             <EyeOff size={13} aria-hidden />
-            Tirar do canva
+            {folders ? 'Tirar da aba' : 'Tirar do canva'}
           </button>
         </>
       }
@@ -196,7 +196,7 @@ export function SkillPanel({
 // ---------- package and playbook ----------
 
 /** Skills of an object, each with a tick that shows it on the canvas. Long lists get a search. */
-function ShowList({ refs, shown, onShow, onHide, onPick }: { refs: SkillRef[]; shown: Set<string>; onShow: (r: SkillRef[]) => void; onHide: (ids: string[]) => void; onPick: (r: SkillRef) => void }) {
+function ShowList({ refs, lost, shown, onShow, onHide, onPick }: { refs: SkillRef[]; lost: Set<string>; shown: Set<string>; onShow: (r: SkillRef[]) => void; onHide: (ids: string[]) => void; onPick: (r: SkillRef) => void }) {
   const [q, setQ] = useState('');
   const list = q ? refs.filter((r) => r.name.toLowerCase().includes(q.trim().toLowerCase())) : refs;
   const visible = list.filter((r) => shown.has(r.id)).length;
@@ -239,6 +239,7 @@ function ShowList({ refs, shown, onShow, onHide, onPick }: { refs: SkillRef[]; s
                 <span className="min-w-0 flex-1 truncate" title={r.name}>
                   {r.name}
                 </span>
+                {lost.has(r.id) && <span className="text-xs text-warn">não encontrada</span>}
               </label>
               <button type="button" className="btn btn-ghost" onClick={() => onPick(r)} aria-label={`Ver ${r.name}`}>
                 Ver
@@ -278,6 +279,7 @@ export function ObjectPanel({
   group,
   playbook,
   refs,
+  lost,
   shown,
   onShow,
   onHide,
@@ -289,6 +291,8 @@ export function ObjectPanel({
   group: string;
   playbook: PlaybookInfo | undefined;
   refs: SkillRef[];
+  /** References whose skill is not on disk. */
+  lost: Set<string>;
   shown: Set<string>;
   onShow: (r: SkillRef[]) => void;
   onHide: (ids: string[]) => void;
@@ -325,7 +329,7 @@ export function ObjectPanel({
       {refs.length === 0 ? (
         <p className="px-4 py-4 text-pretty text-fg-2">{playbook ? 'Nenhuma skill da pasta de pacotes é citada aqui.' : 'Este pacote não tem nenhuma skill (nenhum SKILL.md onde os agentes procuram).'}</p>
       ) : (
-        <ShowList refs={refs} shown={shown} onShow={onShow} onHide={onHide} onPick={onPick} />
+        <ShowList refs={refs} lost={lost} shown={shown} onShow={onShow} onHide={onHide} onPick={onPick} />
       )}
     </SidePanel>
   );
@@ -337,6 +341,7 @@ export function FolderPanel({
   folder,
   status,
   lost,
+  inside,
   onSave,
   onRename,
   onPick,
@@ -348,6 +353,8 @@ export function FolderPanel({
   status: FolderStatus;
   /** References whose skill is not on disk. */
   lost: Set<string>;
+  /** Skills whose files are in the folder itself: they cannot be unlinked here. */
+  inside: Set<string>;
   onSave: () => void;
   onRename: () => void;
   onPick: (r: SkillRef) => void;
@@ -402,9 +409,15 @@ export function FolderPanel({
                 </span>
                 {lost.has(r.id) && <span className="text-xs text-warn">não encontrada</span>}
               </button>
-              <button type="button" className="icon-btn" onClick={() => onUnlink(r.id)} aria-label={`Desligar ${r.name} da pasta`} title="Desligar da pasta">
-                <Unlink size={13} aria-hidden />
-              </button>
+              {inside.has(r.id) ? (
+                <span className="px-1.5 text-xs text-fg-3" title="Os arquivos da skill estão dentro desta pasta. Para desligar, tire-os de lá.">
+                  nesta pasta
+                </span>
+              ) : (
+                <button type="button" className="icon-btn" onClick={() => onUnlink(r.id)} aria-label={`Desligar ${r.name} da pasta`} title="Desligar da pasta">
+                  <Unlink size={13} aria-hidden />
+                </button>
+              )}
             </li>
           ))}
         </ul>

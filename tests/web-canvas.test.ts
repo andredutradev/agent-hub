@@ -14,7 +14,11 @@ import {
   libraryModel,
   mergeRefs,
   neighbours,
-  removeSkills,
+  movePlaces,
+  removeItems,
+  restoreItems,
+  settleLibrary,
+  settleTab,
   rings,
   show,
   slug,
@@ -117,9 +121,28 @@ describe('library board', () => {
     expect(m.edges.map((e) => e.target)).toEqual(['skill:velho', 'skill:sumiu']);
   });
 
-  it('forgets the place of a hidden skill', () => {
-    const b = hide({ positions: { 'skill:a': { x: 1, y: 1 }, 'pkg:x': { x: 2, y: 2 } }, shown: r('a', 'b') }, ['a']);
-    expect(b).toEqual({ positions: { 'pkg:x': { x: 2, y: 2 } }, shown: r('b') });
+  it('remembers the place of a hidden skill, and moves it along with its package', () => {
+    const ix = indexCatalog(catalog());
+    const open = settleLibrary(ix, show(empty, r('unslop', 't1')));
+    const closed = hide(open, ['unslop']);
+    expect(closed.shown).toEqual(r('t1'));
+    expect(closed.positions['skill:unslop']).toEqual(open.positions['skill:unslop']);
+    const at = open.positions['pkg:design/unslop']!;
+    const moved = movePlaces(ix, closed, { 'pkg:design/unslop': { x: at.x + 10, y: at.y - 5 }, 'skill:t1': { x: 0, y: 0 } });
+    const s = open.positions['skill:unslop']!;
+    expect(moved.positions['skill:unslop']).toEqual({ x: s.x + 10, y: s.y - 5 });
+    expect(moved.positions['skill:t1']).toEqual({ x: 0, y: 0 });
+  });
+
+  it('ticking the skills of a big package one by one never moves the ones already there', () => {
+    const ix = indexCatalog(catalog());
+    let b = empty;
+    for (const id of range(60, 'big')) {
+      const before = b.positions;
+      b = settleLibrary(ix, show(b, r(id)));
+      for (const [k, p] of Object.entries(before)) expect(b.positions[k], `${k} when ${id} came`).toEqual(p);
+    }
+    expect(overlaps(libraryModel(ix, b))).toEqual([]);
   });
 });
 
@@ -139,8 +162,32 @@ describe('work tab', () => {
     expect(t.folders.map((f) => f.refs.length)).toEqual([1, 1]);
     t = disconnect(t, 'a', 'unslop');
     expect([t.folders[0]!.refs.length, t.board.shown.length]).toEqual([0, 1]);
-    t = removeSkills(t, ['unslop']);
+    t = removeItems(t, ['unslop'], []);
     expect([t.folders[1]!.refs.length, t.board.shown.length]).toEqual([0, 0]);
+  });
+
+  it('a new folder leaves the skills of the others where they are', () => {
+    const one = settleTab(ix, tab([folder('a', range(8, 't'))]));
+    const two = settleTab(ix, { ...one, folders: [...one.folders, folder('b', ['unslop'])] });
+    for (const [k, p] of Object.entries(one.board.positions)) expect(two.board.positions[k]).toEqual(p);
+    expect(overlaps(tabModel(ix, two))).toEqual([]);
+  });
+
+  it('places a very large folder quickly', () => {
+    const t0 = performance.now();
+    const m = tabModel(ix, tab([folder('a', range(329, 'big'))]));
+    expect(performance.now() - t0).toBeLessThan(100);
+    expect(overlaps(m)).toEqual([]);
+  });
+
+  it('removes folders and skills in one go; the skills left stay on the board, and undo brings all back', () => {
+    const t = settleTab(ix, tab([folder('a', ['unslop', 't1', 't2']), folder('b', ['t1'])]));
+    const gone = removeItems(t, ['unslop', 't1'], ['a']);
+    expect(gone.folders.map((f) => [f.id, f.refs.length])).toEqual([['b', 0]]);
+    expect(gone.board.shown.map((s) => s.id)).toEqual(['t2']);
+    const back = restoreItems(gone, t, ['unslop', 't1'], ['a']);
+    expect(back.folders.map((f) => [f.id, f.refs.map((x) => x.id).sort()]).sort()).toEqual([['a', ['t1', 't2', 'unslop']], ['b', ['t1']]]);
+    expect(back.board.positions).toEqual(t.board.positions);
   });
 
   it('arranges without overlap', () => {
@@ -171,6 +218,28 @@ describe('drafts and the disk', () => {
     // the save reached the disk: draft and base meet again
     expect(folderStatus(syncDrafts(state(changed), cat(['unslop', 't1'])).tabs[0]!.folders[0]!, cat(['unslop', 't1']))).toBe('saved');
     expect(folderStatus(saved, indexCatalog(catalog()))).toBe('gone');
+  });
+
+  it('a skill that moved has one identity: one node, one line, and nothing to save', () => {
+    const cat = catalog([{ name: 'a', refs: [ref('velho', 'unslop')] }]);
+    const ix = indexCatalog(cat);
+    const f = folder('a', ['velho'], { playbook: 'a', base: ['velho'] });
+    const s = syncDrafts({ rev: 1, library: { positions: { 'skill:velho': { x: 5, y: 6 } }, shown: r('velho', 'unslop') }, tabs: [tab([f], { positions: { 'skill:velho': { x: 7, y: 8 } }, shown: r('velho') })] }, ix);
+    expect(s.library.shown.map((x) => x.id)).toEqual(['unslop']);
+    expect(s.library.positions).toEqual({ 'skill:unslop': { x: 5, y: 6 } });
+    expect(s.tabs[0]!.folders[0]).toMatchObject({ refs: [{ id: 'unslop' }], base: ['unslop'] });
+    expect(s.tabs[0]!.board.positions).toEqual({ 'skill:unslop': { x: 7, y: 8 } });
+    expect(folderStatus(s.tabs[0]!.folders[0]!, ix)).toBe('saved');
+    expect(syncDrafts(s, ix)).toBe(s);
+  });
+
+  it('a draft whose playbook is already on disk (the answer to the save was lost) meets it again', () => {
+    const ix = indexCatalog(catalog([{ name: 'a', refs: [ref('unslop')] }]));
+    const f = syncDrafts({ rev: 1, library: empty, tabs: [tab([folder('a', ['unslop', 't1'])])] }, ix).tabs[0]!.folders[0]!;
+    expect(f).toMatchObject({ playbook: 'a', base: ['unslop'] });
+    expect(folderStatus(f, ix)).toBe('changed');
+    const hand = indexCatalog({ ...ix.cat, playbooks: ix.cat.playbooks.map((p) => ({ ...p, editable: false })) });
+    expect(syncDrafts({ rev: 1, library: empty, tabs: [tab([folder('a')])] }, hand).tabs[0]!.folders[0]!.playbook).toBeNull();
   });
 
   it('returns the same state when nothing changed', () => {

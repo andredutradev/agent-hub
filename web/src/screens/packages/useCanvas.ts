@@ -5,73 +5,78 @@ import type { CanvasState } from '../../types';
 
 const SAVE_AFTER_MS = 400;
 const RETRY_MS = 5000;
+type Change = (s: CanvasState) => CanvasState;
 
 /**
  * The canvas kept on the server: loaded once, saved by itself shortly after each change, one request at a time.
- * If another window saved meanwhile, that version is loaded (the server refuses to overwrite it).
+ * If another window saved meanwhile, its version is loaded and the changes not saved yet are made again on top of it,
+ * so neither window loses work. That is why changes come as functions.
  */
-export function useCanvas(): { state: CanvasState | null; error: ApiError | null; update: (fn: (s: CanvasState) => CanvasState) => void; reload: () => void } {
+export function useCanvas(): { state: CanvasState | null; error: ApiError | null; update: (fn: Change) => void; reload: () => void } {
   const toast = useToast();
   const [state, setState] = useState<CanvasState | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const current = useRef<CanvasState | null>(null);
   const rev = useRef(0);
-  const dirty = useRef(false);
+  /** Changes the server does not have yet, oldest first. */
+  const pending = useRef<Change[]>([]);
   const saving = useRef(false);
   const failed = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = useCallback(async () => {
-    try {
-      const s = await get<CanvasState>('/api/canvas');
-      rev.current = s.rev;
-      dirty.current = false;
-      current.current = s;
-      setState(s);
-      setError(null);
-      if (s.recovered) {
-        toast({ kind: 'warn', title: 'O canva salvo não pôde ser lido', detail: 'O arquivo foi guardado como canvas.json.corrompido em ~/.agent-hub, e o canva começou vazio.', duration: 0 });
-      }
-    } catch (e) {
-      setError(e instanceof ApiError ? e : new ApiError(0, 'UNKNOWN', String(e)));
+    const s = await get<CanvasState>('/api/canvas');
+    if (s.recovered) {
+      toast({ kind: 'warn', title: 'O canva salvo não pôde ser lido', detail: 'O arquivo foi guardado como canvas.json.corrompido em ~/.agent-hub, e o canva começou vazio.', duration: 0 });
     }
+    setError(null);
+    if (current.current && s.rev === rev.current) return;
+    rev.current = s.rev;
+    current.current = pending.current.reduce((x, fn) => fn(x), s);
+    setState(current.current);
   }, [toast]);
+
+  const reload = useCallback(() => {
+    load().catch((e: unknown) => setError(e instanceof ApiError ? e : new ApiError(0, 'UNKNOWN', String(e))));
+  }, [load]);
 
   const save = useCallback(async () => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
-    if (saving.current || !dirty.current || !current.current) return;
+    if (saving.current || !pending.current.length || !current.current) return;
     saving.current = true;
-    dirty.current = false;
+    const sent = pending.current;
     const { library, tabs } = current.current;
     let again = 0;
-    try {
+    const post1 = async () => {
       rev.current = (await post<{ rev: number }>('/api/canvas', { rev: rev.current, library, tabs })).rev;
+      pending.current = pending.current.slice(sent.length);
       failed.current = false;
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
-        toast({ kind: 'warn', title: 'O canva mudou em outra janela', detail: 'Esta janela agora mostra a versão mais nova.' });
+    };
+    try {
+      await post1().catch(async (e: unknown) => {
+        if (!(e instanceof ApiError) || e.status !== 409) throw e;
         await load();
-      } else {
-        dirty.current = true;
-        again = RETRY_MS;
-        if (!failed.current) toast({ kind: 'error', title: 'O canva não foi salvo', detail: `${e instanceof ApiError ? e.message : String(e)} Vou tentar de novo.` });
-        failed.current = true;
-      }
+        toast({ kind: 'info', title: 'O canva também mudou em outra janela', detail: 'As mudanças das duas foram juntadas.' });
+      });
+    } catch (e) {
+      again = RETRY_MS;
+      if (!failed.current) toast({ kind: 'error', title: 'O canva não foi salvo', detail: `${e instanceof ApiError ? e.message : String(e)} Vou tentar de novo.` });
+      failed.current = true;
     } finally {
       saving.current = false;
-      if (dirty.current) timer.current = setTimeout(() => void save(), again);
+      if (pending.current.length) timer.current = setTimeout(() => void save(), again);
     }
   }, [load, toast]);
 
   const update = useCallback(
-    (fn: (s: CanvasState) => CanvasState) => {
+    (fn: Change) => {
       const before = current.current;
       if (!before) return;
       const next = fn(before);
       if (next === before) return;
       current.current = next;
-      dirty.current = true;
+      pending.current = [...pending.current, fn];
       setState(next);
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(() => void save(), SAVE_AFTER_MS);
@@ -79,21 +84,20 @@ export function useCanvas(): { state: CanvasState | null; error: ApiError | null
     [save],
   );
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useEffect(reload, [reload]);
 
-  // leaving the screen or hiding the window saves right away
+  // leaving the screen or hiding the window saves right away; coming back shows what other windows did
   useEffect(() => {
-    const flush = () => {
+    const onVisible = () => {
       if (document.visibilityState === 'hidden') void save();
+      else if (!pending.current.length && !saving.current) load().catch(() => {});
     };
-    document.addEventListener('visibilitychange', flush);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
-      document.removeEventListener('visibilitychange', flush);
+      document.removeEventListener('visibilitychange', onVisible);
       void save();
     };
-  }, [save]);
+  }, [save, load]);
 
-  return { state, error, update, reload: () => void load() };
+  return { state, error, update, reload };
 }

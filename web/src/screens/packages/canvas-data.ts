@@ -42,6 +42,8 @@ export type Index = {
   cat: Catalog;
   /** By skill id, or by the id of a reference whose skill moved. */
   skill: (id: string) => PackageSkill | null;
+  /** The id a skill goes by now: a reference to a place it left becomes the skill's own. Unknown ids stay. */
+  canon: (id: string) => string;
   playbook: (name: string) => PlaybookInfo | undefined;
   refsOfPackage: (id: string) => SkillRef[];
 };
@@ -55,6 +57,7 @@ export function indexCatalog(cat: Catalog): Index {
   return {
     cat,
     skill: (id) => skills.get(id) ?? skills.get(moved.get(id) ?? '') ?? null,
+    canon: (id) => (skills.has(id) ? id : (moved.get(id) ?? id)),
     playbook: (name) => playbooks.get(name),
     refsOfPackage: (id) => packages.get(id) ?? [],
   };
@@ -289,29 +292,42 @@ export function tabModel(ix: Index, tab: CanvasTab): BoardModel {
   const edges: BoardEdge[] = [];
   const nodes: BoardNode[] = [];
   const taken: Rect[] = Object.entries(board.positions).map(([id, p]) => ({ ...p, ...(id.startsWith('skill:') ? SKILL : OBJECT) }));
-  const place = (id: string, kind: NodeKind, near: Point) => {
+  const place = (id: string): Point => {
     const saved = board.positions[id];
     if (saved) return saved;
-    const size = kind === 'skill' ? SKILL : OBJECT;
-    const pos = freeSpot(near, size, taken);
-    taken.push({ ...pos, ...size });
+    const pos = freeSpot({ x: 0, y: 0 }, OBJECT, taken);
+    taken.push({ ...pos, ...OBJECT });
     return pos;
   };
   for (const f of folders) {
     const id = `folder:${f.id}`;
-    const pos = place(id, 'folder', { x: 0, y: 0 });
+    const pos = place(id);
     nodes.push({ id, kind: 'folder', label: f.name, total: f.refs.length, visible: f.refs.length, skill: null, status: folderStatus(f, ix), pos });
     for (const r of f.refs) edges.push({ id: `${id}>${skillNode(r.id)}`, source: id, target: skillNode(r.id), kind: 'folder' });
   }
   // a skill of a folder is always on the board, listed or not
   const all = new Map<string, SkillRef>();
   for (const s of [...board.shown, ...folders.flatMap((f) => f.refs)]) if (!all.has(s.id)) all.set(s.id, s);
+  const owners = new Map<string, string>();
+  for (const e of edges) if (!owners.has(e.target)) owners.set(e.target, e.source);
+  const at = new Map(nodes.map((n) => [n.id, n.pos]));
+  const pending = new Map<string, string[]>();
+  for (const s of all.values()) {
+    const id = skillNode(s.id);
+    if (board.positions[id]) continue;
+    const owner = owners.get(id) ?? '';
+    pending.set(owner, [...(pending.get(owner) ?? []), id]);
+  }
+  const placed: Placed = {};
+  for (const [owner, ids] of pending) {
+    const group = cluster(ids, at.get(owner) ?? { x: 0, y: 0 }, taken);
+    Object.assign(placed, group);
+    taken.push(...Object.values(group).map((p) => ({ ...p, ...SKILL })));
+  }
   for (const s of all.values()) {
     const id = skillNode(s.id);
     const skill = ix.skill(s.id);
-    const owner = edges.find((e) => e.target === id)?.source;
-    const c = nodes.find((n) => n.id === owner)?.pos ?? { x: 0, y: 0 };
-    nodes.push({ id, kind: 'skill', label: skill?.name ?? s.name, total: 0, visible: 0, skill, pos: place(id, 'skill', { x: c.x, y: c.y + 104 }) });
+    nodes.push({ id, kind: 'skill', label: skill?.name ?? s.name, total: 0, visible: 0, skill, pos: board.positions[id] ?? placed[id]! });
   }
   return { nodes, edges, areas: [] };
 }
@@ -355,25 +371,53 @@ export function mergeRefs(base: string[], draft: SkillRef[], disk: SkillRef[]): 
 
 const sameRefs = (a: SkillRef[], b: SkillRef[]) => a.length === b.length && a.every((r, i) => r.id === b[i]!.id && r.name === b[i]!.name);
 
-/** Brings every saved folder of the tabs up to date with the catalog. Returns the same object when nothing changed. */
+const once = (refs: SkillRef[]): SkillRef[] => [...new Map(refs.map((r) => [r.id, r])).values()];
+
+/** The board with every skill under its current id (see `Index.canon`), each one once, keeping its place. */
+function canonBoard(board: Board, canon: (id: string) => string): Board {
+  const renamed = Object.keys(board.positions).filter((k) => k.startsWith('skill:') && canon(k.slice(6)) !== k.slice(6));
+  if (!renamed.length && board.shown.every((s) => canon(s.id) === s.id)) return board;
+  const positions = { ...board.positions };
+  for (const k of renamed) {
+    positions[skillNode(canon(k.slice(6)))] ??= positions[k]!;
+    delete positions[k];
+  }
+  return { ...board, positions, shown: once(board.shown.map((s) => ({ id: canon(s.id), name: s.name }))) };
+}
+
+/**
+ * Brings the canvas up to date with the catalog: folders follow their file, and a skill that moved keeps its node
+ * under its current id. Returns the same object when nothing changed.
+ */
 export function syncDrafts(state: CanvasState, ix: Index): CanvasState {
   let changed = false;
-  const tabs = state.tabs.map((t) => ({
-    ...t,
-    folders: t.folders.map((f) => {
-      const disk = f.playbook === null ? undefined : ix.playbook(f.playbook);
-      if (!disk) return f;
-      const onDisk = disk.refs.map(({ id, name }) => ({ id, name }));
-      const refs = mergeRefs(f.base, f.refs, onDisk);
-      const base = onDisk.map((r) => r.id);
-      const next = { ...f, refs, base, description: disk.description };
-      if (sameRefs(refs, f.refs) && base.join() === f.base.join() && next.description === f.description) return f;
+  const tabs = state.tabs.map((t) => {
+    const folders = t.folders.map((f) => {
+      // no playbook yet, but one with this name is on disk: the save went through and its answer was lost
+      const name = f.playbook ?? (ix.playbook(f.name)?.editable ? f.name : null);
+      const disk = name === null ? undefined : ix.playbook(name);
+      const own = new Map(disk?.refs.map((r) => [r.id, r.skillId ?? r.id]));
+      const canon = (id: string) => own.get(id) ?? ix.canon(id);
+      const draft = once(f.refs.map((r) => ({ id: canon(r.id), name: r.name })));
+      const onDisk = disk && once(disk.refs.map((r) => ({ id: canon(r.id), name: r.name })));
+      const refs = onDisk ? mergeRefs(f.base.map(canon), draft, onDisk) : draft;
+      const base = onDisk ? onDisk.map((r) => r.id) : f.base;
+      const next = { ...f, playbook: disk ? name : f.playbook, refs, base, description: disk ? disk.description : f.description };
+      if (sameRefs(refs, f.refs) && base.join() === f.base.join() && next.description === f.description && next.playbook === f.playbook) return f;
       changed = true;
       return next;
-    }),
-  }));
-  return changed ? { ...state, tabs } : state;
+    });
+    const kept = new Set(folders.flatMap((f) => f.refs.map((r) => r.id)));
+    const board = canonBoard(t.board, (id) => (kept.has(id) ? id : ix.canon(id)));
+    if (board !== t.board) changed = true;
+    return { ...t, board, folders };
+  });
+  const library = canonBoard(state.library, ix.canon);
+  return changed || library !== state.library ? { ...state, library, tabs } : state;
 }
+
+/** The skill's files are inside the folder's own playbook: it belongs there while they do, listed or not. */
+export const livesIn = (f: DraftFolder, id: string, ix: Index) => f.playbook !== null && ix.skill(id)?.playbook === f.playbook;
 
 export const isUnsaved = (f: DraftFolder, ix: Index) => folderStatus(f, ix) !== 'saved';
 
@@ -398,15 +442,30 @@ export function show(board: Board, refs: SkillRef[], at?: Point): Board {
   return add.length || at ? { ...board, positions, shown: [...board.shown, ...add] } : board;
 }
 
-/** Removes skills, forgetting their places: shown again, they come back next to their package. */
+/** Removes skills from view. Their places are kept: shown again, they come back to where they were. */
 export function hide(board: Board, ids: string[]): Board {
   const gone = new Set(ids);
-  const nodes = new Set(ids.map(skillNode));
-  return {
-    ...board,
-    shown: board.shown.filter((s) => !gone.has(s.id)),
-    positions: Object.fromEntries(Object.entries(board.positions).filter(([k]) => !nodes.has(k))),
-  };
+  return { ...board, shown: board.shown.filter((s) => !gone.has(s.id)) };
+}
+
+const settled = (board: Board, model: BoardModel): Board => ({ ...board, positions: { ...board.positions, ...Object.fromEntries(model.nodes.map((n) => [n.id, { x: Math.round(n.pos.x), y: Math.round(n.pos.y) }])) } });
+/** Writes down where everything is, so that what comes next takes a free place instead of moving the rest. */
+export const settleLibrary = (ix: Index, board: Board): Board => settled(board, libraryModel(ix, board));
+export const settleTab = (ix: Index, tab: CanvasTab): CanvasTab => ({ ...tab, board: settled(tab.board, tabModel(ix, tab)) });
+
+/** New places on the library board. A package takes its hidden skills along, so they reappear next to it. */
+export function movePlaces(ix: Index, board: Board, moved: Record<string, Point>): Board {
+  const positions = { ...board.positions, ...moved };
+  for (const p of ix.cat.packages) {
+    const [from, to] = [board.positions[`pkg:${p.id}`], moved[`pkg:${p.id}`]];
+    if (!from || !to || (from.x === to.x && from.y === to.y)) continue;
+    for (const id of p.skillIds) {
+      const k = skillNode(id);
+      const old = board.positions[k];
+      if (old && !moved[k]) positions[k] = { x: old.x + to.x - from.x, y: old.y + to.y - from.y };
+    }
+  }
+  return { ...board, positions };
 }
 
 export function connect(tab: CanvasTab, folderId: string, refs: SkillRef[]): CanvasTab {
@@ -430,9 +489,25 @@ export function disconnect(tab: CanvasTab, folderId: string, skillId: string): C
   };
 }
 
-/** Takes skills off the tab, and out of its folders. */
-export function removeSkills(tab: CanvasTab, ids: string[]): CanvasTab {
-  return { ...tab, board: hide(tab.board, ids), folders: tab.folders.map((f) => ({ ...f, refs: f.refs.filter((r) => !ids.includes(r.id)) })) };
+/** Takes skills off the tab and out of its folders, and folders off the tab: their other skills stay on the board. */
+export function removeItems(tab: CanvasTab, skillIds: string[], folderIds: string[]): CanvasTab {
+  const gone = new Set(skillIds);
+  const nodes = new Set([...skillIds.map(skillNode), ...folderIds.map((id) => `folder:${id}`)]);
+  const left = tab.folders.filter((f) => folderIds.includes(f.id)).flatMap((f) => f.refs);
+  const board = hide(show(tab.board, left), skillIds);
+  return {
+    ...tab,
+    board: { ...board, positions: Object.fromEntries(Object.entries(board.positions).filter(([k]) => !nodes.has(k))) },
+    folders: tab.folders.filter((f) => !folderIds.includes(f.id)).map((f) => ({ ...f, refs: f.refs.filter((r) => !gone.has(r.id)) })),
+  };
+}
+
+/** Undoes `removeItems`, keeping what changed in the tab since. `before` is the tab as it was. */
+export function restoreItems(tab: CanvasTab, before: CanvasTab, skillIds: string[], folderIds: string[]): CanvasTab {
+  const back = before.folders.filter((f) => folderIds.includes(f.id) && !tab.folders.some((x) => x.id === f.id));
+  const lines = (f: DraftFolder) => (before.folders.find((x) => x.id === f.id)?.refs ?? []).filter((r) => skillIds.includes(r.id) && !f.refs.some((x) => x.id === r.id));
+  const board = show(tab.board, before.board.shown.filter((s) => skillIds.includes(s.id)));
+  return { ...tab, board: { ...board, positions: { ...before.board.positions, ...board.positions } }, folders: [...tab.folders.map((f) => ({ ...f, refs: [...f.refs, ...lines(f)] })), ...back] };
 }
 
 /** What moves along with an object: a package's own skills, or the skills only this folder has. */

@@ -839,6 +839,19 @@
     order: 1;
   }
 }
+@media (width < 64rem) {
+  /* no room for two: the details cover the list until they close */
+  .canvas-side:has(~ .canvas-side) {
+    display: none;
+  }
+}
+@media (width >= 44rem) {
+  /* a message must not sit on the buttons at the foot of the details panel */
+  body:has(.canvas-details) .toasts {
+    right: 23rem;
+    width: min(380px, calc(100vw - 24rem));
+  }
+}
 .check-row {
   display: flex;
   align-items: center;
