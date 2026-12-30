@@ -134,6 +134,18 @@ describe('library board', () => {
     expect(moved.positions['skill:t1']).toEqual({ x: 0, y: 0 });
   });
 
+  it('a skill shown again never lands under one that took its place meanwhile', () => {
+    const ix = indexCatalog(catalog());
+    const tick = (b: Board, id: string) => settleLibrary(ix, show(b, r(id)));
+    let b = hide(tick(empty, 'big1'), ['big1']);
+    b = tick(tick(b, 'big2'), 'big1');
+    expect(overlaps(libraryModel(ix, b))).toEqual([]);
+    // both hidden from the same place, and shown together
+    const at = b.positions['skill:big2']!;
+    const both = show({ ...hide(b, ['big1', 'big2']), positions: { ...b.positions, 'skill:big1': at } }, r('big1', 'big2'));
+    expect(overlaps(libraryModel(ix, both))).toEqual([]);
+  });
+
   it('ticking the skills of a big package one by one never moves the ones already there', () => {
     const ix = indexCatalog(catalog());
     let b = empty;
@@ -238,6 +250,10 @@ describe('drafts and the disk', () => {
     const f = syncDrafts({ rev: 1, library: empty, tabs: [tab([folder('a', ['unslop', 't1'])])] }, ix).tabs[0]!.folders[0]!;
     expect(f).toMatchObject({ playbook: 'a', base: ['unslop'] });
     expect(folderStatus(f, ix)).toBe('changed');
+    // renamed after its old folder was gone, and then saved
+    const again = syncDrafts({ rev: 1, library: empty, tabs: [tab([folder('a', ['unslop', 't1'], { playbook: 'antiga', base: ['unslop', 't1'] })])] }, ix).tabs[0]!.folders[0]!;
+    expect(again).toMatchObject({ playbook: 'a', base: ['unslop'] });
+    expect(again.refs.map((x) => x.id).sort()).toEqual(['t1', 'unslop']);
     const hand = indexCatalog({ ...ix.cat, playbooks: ix.cat.playbooks.map((p) => ({ ...p, editable: false })) });
     expect(syncDrafts({ rev: 1, library: empty, tabs: [tab([folder('a')])] }, hand).tabs[0]!.folders[0]!.playbook).toBeNull();
   });

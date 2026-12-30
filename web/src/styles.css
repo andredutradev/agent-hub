@@ -845,9 +845,13 @@
     display: none;
   }
 }
+/* a message must not sit on the buttons at the foot of the details panel: above them, or beside the panel if it fits */
+body:has(.canvas-details) .toasts {
+  bottom: 6.5rem;
+}
 @media (width >= 44rem) {
-  /* a message must not sit on the buttons at the foot of the details panel */
   body:has(.canvas-details) .toasts {
+    bottom: 1rem;
     right: 23rem;
     width: min(380px, calc(100vw - 24rem));
   }
@@ -1132,6 +1136,12 @@
 @container (width >= 32rem) {
   .canvas-legend {
     display: flex;
+  }
+}
+@media (width < 64rem) {
+  /* the panels lie over the canvas there, and would cut it in half */
+  body:has(.canvas-side) .canvas-legend {
+    display: none;
   }
 }
 

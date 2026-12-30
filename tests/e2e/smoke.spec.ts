@@ -446,14 +446,26 @@ test('duas janelas: nenhuma perde o que fez, e a pasta salva continua salva', as
   await addTo(page, 'unslop', 'janela-b');
   await page.waitForTimeout(700);
 
+  // a outra janela põe mais uma skill na pasta e move um pacote
   const other = await context.newPage();
   await openPackages(other);
+  await other.getByRole('tab', { name: /Aba/ }).last().click();
+  await other.getByRole('button', { name: 'Skills', exact: true }).last().click();
+  const added = saved(other);
+  await addTo(other, 'antialgorithm', 'janela-b');
+  await added;
+  await other.getByRole('tab', { name: 'Biblioteca' }).click();
+  await other.getByRole('button', { name: 'Fechar a lista de skills' }).click();
   const moved = saved(other);
   await drag(other, object(other, 'understand'), { x: 40, y: 60 });
   await moved;
   const place = await placeOf(object(other, 'understand'));
 
+  // esta, que ainda não sabe de nada disso, salva a pasta e move outro pacote
   await object(page, 'janela-b').click();
+  await confirmSave(page);
+  await expect(panel(page, 'janela-b').getByText('Alterações não salvas')).toBeVisible();
+  await expect(page.locator('.react-flow__edge')).toHaveCount(2);
   await confirmSave(page);
   await expect(panel(page, 'janela-b').getByText('Salvo', { exact: true })).toBeVisible();
   await page.waitForTimeout(1500);
@@ -461,6 +473,12 @@ test('duas janelas: nenhuma perde o que fez, e a pasta salva continua salva', as
   await page.getByRole('tab', { name: 'Biblioteca' }).click();
   await expect(object(page, 'janela-b')).toBeVisible();
   expect(await placeOf(object(page, 'understand'))).toBe(place);
+  const again = saved(other);
+  await drag(other, object(other, 'understand'), { x: -30, y: 20 });
+  await again;
+  const place2 = await placeOf(object(other, 'understand'));
+  await drag(page, object(page, 'taste'), { x: -20, y: 30 });
+  await expect.poll(() => placeOf(object(page, 'understand'))).toBe(place2);
   await other.close();
 });
 
@@ -493,4 +511,97 @@ test('skill movida para dentro da pasta continua a mesma, e não trava os próxi
   expect(text).toContain('`unslop`');
   expect(text).toContain('`explain`');
   expect(text).not.toContain('antialgorithm');
+});
+
+test('canva: arrastar um objeto não leva as skills do que estava aberto; a seleção em caixa move com as setas e salva', async ({ page }) => {
+  await openPackages(page);
+  await page.getByRole('button', { name: 'Nova aba' }).click();
+  await newFolder(page, 'aberta');
+  await addTo(page, 'unslop', 'aberta');
+  await newFolder(page, 'arrastada');
+  await page.getByRole('button', { name: 'Fechar a lista de skills' }).click();
+  await page.getByRole('button', { name: 'Organizar' }).click();
+  await page.waitForTimeout(600);
+  await object(page, 'aberta').click();
+  await page.waitForTimeout(500);
+  const kept = await placeOf(skill(page, 'unslop'));
+  const done = saved(page);
+  await drag(page, object(page, 'arrastada'), { x: 30, y: 60 });
+  await done;
+  expect(await placeOf(skill(page, 'unslop'))).toBe(kept);
+
+  const b = (await object(page, 'arrastada').boundingBox())!;
+  await page.keyboard.down('Shift');
+  await page.mouse.move(b.x - 25, b.y - 25);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width + 25, b.y + b.height + 25, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+  const was = await placeOf(object(page, 'arrastada'));
+  const keys = saved(page);
+  await page.keyboard.press('ArrowDown');
+  await keys;
+  const now = await placeOf(object(page, 'arrastada'));
+  expect(now).not.toBe(was);
+  await page.getByRole('tab', { name: 'Biblioteca' }).click();
+  await page.getByRole('tab', { name: /Aba/ }).last().click();
+  await expect(object(page, 'arrastada')).toBeVisible();
+  expect(await placeOf(object(page, 'arrastada'))).toBe(now);
+});
+
+test('canva: resposta perdida não duplica a aba, e o desfazer vale depois de salvar', async ({ page }) => {
+  await openPackages(page);
+  let first = true;
+  await page.route('**/api/canvas', async (r) => {
+    if (r.request().method() !== 'POST' || !first) return r.continue();
+    first = false;
+    await r.fetch();
+    return r.abort();
+  });
+  const tabs = await page.getByRole('tab').count();
+  await page.getByRole('button', { name: 'Nova aba' }).click();
+  await expect(page.getByText('O canva não foi salvo')).toBeVisible();
+  await saved(page); // tenta de novo sozinho
+  await expect(page.getByRole('tab')).toHaveCount(tabs + 1);
+
+  await newFolder(page, 'volta');
+  await addTo(page, 'unslop', 'volta');
+  await addTo(page, 'antialgorithm', 'volta');
+  const side = panel(page, 'volta');
+  const save = async () => {
+    await object(page, 'volta').click();
+    await confirmSave(page);
+    await expect(side.getByText('Salvo', { exact: true })).toBeVisible();
+    await page.waitForTimeout(1200);
+  };
+  await save();
+  await skill(page, 'unslop').click();
+  await page.getByRole('button', { name: 'Tirar da aba' }).click();
+  await save();
+  await page.locator('.toasts > div > div').filter({ hasText: 'unslop saiu da aba' }).getByRole('button', { name: 'Desfazer' }).click();
+  await expect(page.locator('.react-flow__edge')).toHaveCount(2);
+  await expect(side.getByText('Alterações não salvas')).toBeVisible();
+});
+
+test('canva em janela estreita: o objeto aberto continua à vista e os avisos não cobrem os botões', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 800 });
+  await openPackages(page);
+  await page.getByRole('button', { name: 'Nova aba' }).click();
+  await newFolder(page, 'estreita');
+  await object(page, 'estreita').click({ position: { x: 20, y: 20 } });
+  const side = page.locator('.canvas-details');
+  await expect(side).toBeVisible();
+  await page.waitForTimeout(600);
+  const o = (await object(page, 'estreita').boundingBox())!;
+  expect(o.x + o.width / 2).toBeLessThan((await side.boundingBox())!.x);
+  await confirmSave(page);
+  await expect(page.locator('.toasts > div > div').first()).toBeVisible();
+  await page.waitForTimeout(300);
+  for (const b of await side.getByRole('button').all()) {
+    const free = await b.evaluate((e) => {
+      const q = e.getBoundingClientRect();
+      return e.contains(document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2));
+    });
+    expect(free, await b.innerText()).toBe(true);
+  }
 });

@@ -59,9 +59,9 @@ const nodeAt = (x: number, y: number) =>
     .map((el) => el.closest<HTMLElement>('.react-flow__node:not(.react-flow__node-area)')?.dataset.id)
     .find((id) => id !== undefined) ?? null;
 
-/** How far right of its middle the free part of the canvas is, when a side panel covers some of it (narrow windows). */
-function hiddenShift(stage: HTMLElement | null): number {
-  if (!stage) return 0;
+/** The part of the canvas that no side panel covers (they do in narrow windows); null when next to nothing is left. */
+function freeArea(stage: HTMLElement | null): { left: number; right: number } | null {
+  if (!stage) return null;
   const r = stage.getBoundingClientRect();
   let [left, right] = [r.left, r.right];
   for (const el of document.querySelectorAll('.canvas-side')) {
@@ -70,7 +70,15 @@ function hiddenShift(stage: HTMLElement | null): number {
     if (b.left <= r.left) left = Math.max(left, b.right);
     else right = Math.min(right, b.left);
   }
-  return right - left < 120 ? 0 : (left + right - r.left - r.right) / 2;
+  return right - left < 120 ? null : { left, right };
+}
+
+/** How far right of its middle the free part of the canvas is. */
+function hiddenShift(stage: HTMLElement | null): number {
+  const free = freeArea(stage);
+  if (!stage || !free) return 0;
+  const r = stage.getBoundingClientRect();
+  return (free.left + free.right - r.left - r.right) / 2;
 }
 
 /** The model's nodes, keeping what React Flow knows about the ones already there (measurements, selection, drag). */
@@ -116,18 +124,21 @@ function Flow({ model, active, editable, viewport, selected, fitKey, onSelect, o
   // the model decides which nodes exist and where
   useEffect(() => setNodes((prev) => toNodes(model, active, editable, prev, keyTimer.current !== null)), [model, active, editable, setNodes]);
 
-  /** Saves every place, not only the moved one: nothing else shifts when the library grows. */
+  /** Saves only what moved since `all`: another window may have moved the rest. */
   const commit = useCallback(
-    (list: ObjectNode[]) => onMove(Object.fromEntries(list.map((n) => [n.id, { x: Math.round(n.position.x), y: Math.round(n.position.y) }]))),
+    (list: ObjectNode[], all: Map<string, Point>) => {
+      const moved = list.filter((n) => all.get(n.id)?.x !== n.position.x || all.get(n.id)?.y !== n.position.y);
+      if (moved.length) onMove(Object.fromEntries(moved.map((n) => [n.id, { x: Math.round(n.position.x), y: Math.round(n.position.y) }])));
+    },
     [onMove],
   );
 
-  const begin = (id: string, at?: Point) => {
-    // an area is not one of `nodes`: it follows from its members
-    const held = id.startsWith('area') ? [] : nodes.filter((x) => x.id === id || x.selected);
-    const along = new Set([id, ...held.map((x) => x.id)].flatMap((x) => followers(model, x)));
+  /** `held`: everything the person is moving. What was selected before does not count: a drag drops that selection. */
+  const begin = (id: string, held: string[], at?: Point) => {
+    const along = new Set([id, ...held].flatMap((x) => followers(model, x)));
     const all = new Map(nodes.map((x) => [x.id, { ...x.position }]));
-    drag.current = { from: { ...(at ?? all.get(id) ?? { x: 0, y: 0 }) }, all, start: new Map([...all].filter(([k]) => along.has(k) && !held.some((x) => x.id === k))) };
+    // an area is not one of `nodes`: it follows from its members
+    drag.current = { from: { ...(at ?? all.get(id) ?? { x: 0, y: 0 }) }, all, start: new Map([...all].filter(([k]) => along.has(k) && !held.includes(k))) };
   };
   /** Brings the followers to the same distance as the object held. */
   const carry = (id: string, at?: Point) => {
@@ -148,8 +159,8 @@ function Flow({ model, active, editable, viewport, selected, fitKey, onSelect, o
     if (!keyTimer.current) return;
     clearTimeout(keyTimer.current);
     keyTimer.current = null;
+    if (drag.current) latest.current.commit(latest.current.nodes, drag.current.all);
     drag.current = null;
-    latest.current.commit(latest.current.nodes);
   }, []);
   // a layout effect, to run before the screen's last save
   useLayoutEffect(() => endKeys, [endKeys]);
@@ -212,17 +223,34 @@ function Flow({ model, active, editable, viewport, selected, fitKey, onSelect, o
   saveViewRef.current = saveView;
 
   const centered = useRef<number | null>(null);
+  const centering = useRef(0);
   const ready = flow.viewportInitialized;
   useEffect(() => {
     const node = center && model.nodes.find((n) => n.id === center.id);
     if (!ready || !node || centered.current === center.key) return;
     centered.current = center.key;
+    centering.current = Date.now() + 500;
     // a side panel may be opening in the same click: wait for the canvas to have its new size
     setTimeout(() => {
       const zoom = Math.max(flow.getZoom(), 0.8);
       void flow.setCenter(node.pos.x - hiddenShift(stage.current) / zoom, node.pos.y, { zoom, duration: ANIM() }).then(() => saveViewRef.current());
     }, 60);
   }, [center, model, flow, ready]);
+
+  // opening the details must not hide the object they are about
+  useEffect(() => {
+    if (!selected || !ready || Date.now() < centering.current) return;
+    const t = setTimeout(() => {
+      const node = flow.getNode(selected);
+      const free = node && freeArea(stage.current);
+      if (!free) return;
+      const x = flow.flowToScreenPosition(node.position).x;
+      if (x > free.left + 24 && x < free.right - 24) return;
+      const v = flow.getViewport();
+      void flow.setViewport({ ...v, x: v.x + (free.left + free.right) / 2 - x }, { duration: ANIM() }).then(() => saveViewRef.current());
+    }, 60);
+    return () => clearTimeout(t);
+  }, [selected, flow, ready]);
 
   const fitted = useRef(fitKey);
   useEffect(() => {
@@ -238,15 +266,19 @@ function Flow({ model, active, editable, viewport, selected, fitKey, onSelect, o
   const savedZoom = () => void setTimeout(() => saveViewRef.current(), 100);
 
   const onKeyDown = (e: KeyboardEvent) => {
-    const id = (e.target as HTMLElement).classList.contains('react-flow__node') ? (e.target as HTMLElement).dataset.id : undefined;
+    const on = (e.target as HTMLElement).classList;
+    // after a box selection the focus is on the box, not on an object
+    const box = on.contains('react-flow__nodesselection-rect');
+    const picked = nodes.filter((n) => n.selected).map((n) => n.id);
+    const id = box ? picked[0] : on.contains('react-flow__node') ? (e.target as HTMLElement).dataset.id : undefined;
     if (!id) return;
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !box) {
       if (id === selected) document.querySelector<HTMLElement>('[data-panel-title]')?.focus();
       else onSelect(id);
     }
     if (e.key.startsWith('Arrow')) {
       if (keyTimer.current) clearTimeout(keyTimer.current);
-      else begin(id);
+      else begin(id, [id, ...picked]);
       keyTimer.current = setTimeout(endKeys, 300);
       // React Flow moves the object itself right after this
       setTimeout(() => carry(id));
@@ -270,7 +302,7 @@ function Flow({ model, active, editable, viewport, selected, fitKey, onSelect, o
     // the last move is still in the state updater
     const at = new Map(dragged.map((x) => [x.id, x.position]));
     setNodes((prev) => {
-      queueMicrotask(() => commit(prev.map((x) => (at.has(x.id) ? { ...x, position: at.get(x.id)! } : x))));
+      if (all) queueMicrotask(() => commit(prev.map((x) => (at.has(x.id) ? { ...x, position: at.get(x.id)! } : x)), all));
       return prev;
     });
   };
@@ -291,10 +323,10 @@ function Flow({ model, active, editable, viewport, selected, fitKey, onSelect, o
           onPaneClick={() => onSelect(null)}
           onNodeMouseEnter={(_, n) => n.type !== 'area' && setHovered(n.id)}
           onNodeMouseLeave={() => setHovered(null)}
-          onNodeDragStart={(_, n) => begin(n.id, n.position)}
+          onNodeDragStart={(_, n, dragged) => begin(n.id, dragged.map((x) => x.id), n.position)}
           onNodeDrag={(_, n) => carry(n.id, { ...n.position })}
           onNodeDragStop={(_, n, dragged) => drop(n as ObjectNode, dragged as ObjectNode[])}
-          onSelectionDragStart={(_, ns) => ns[0] && begin(ns[0].id, ns[0].position)}
+          onSelectionDragStart={(_, ns) => ns[0] && begin(ns[0].id, ns.map((x) => x.id), ns[0].position)}
           onSelectionDrag={(_, ns) => ns[0] && carry(ns[0].id, { ...ns[0].position })}
           onSelectionDragStop={(_, ns) => ns[0] && drop(ns[0] as ObjectNode, ns as ObjectNode[])}
           onConnectEnd={(e, c) => {

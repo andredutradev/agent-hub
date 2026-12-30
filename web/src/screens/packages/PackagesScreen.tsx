@@ -129,7 +129,10 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
   const ix = useMemo(() => indexCatalog(withSaved(catalog, saved)), [catalog, saved]);
   // drafts follow the disk here, and reach the canvas file with the person's next change
   const state = useMemo(() => syncDrafts(stored, ix), [stored, ix]);
-  const update = useCallback((fn: (s: CanvasState) => CanvasState) => updateStored((s) => fn(syncDrafts(s, ix))), [updateStored, ix]);
+  // changes can run later than they were made (an undo, a retry): always against the catalog of that moment
+  const ixRef = useRef(ix);
+  ixRef.current = ix;
+  const update = useCallback((fn: (s: CanvasState) => CanvasState) => updateStored((s) => fn(syncDrafts(s, ixRef.current))), [updateStored]);
 
   const [tabId, setTabId] = useState(loadTab);
   const tab = state.tabs.find((t) => t.id === tabId) ?? null;
@@ -169,13 +172,23 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
   const setBoard = useCallback(
     (fn: (b: CanvasTab['board']) => CanvasTab['board']) =>
       update((s) => {
-        if (current !== LIBRARY) return { ...s, tabs: s.tabs.map((t) => (t.id === current ? settledTab(ix, t, { ...t, board: fn(t.board) }) : t)) };
+        if (current !== LIBRARY) return { ...s, tabs: s.tabs.map((t) => (t.id === current ? settledTab(ixRef.current, t, { ...t, board: fn(t.board) }) : t)) };
         const library = fn(s.library);
-        return { ...s, library: library.shown === s.library.shown ? library : settleLibrary(ix, library) };
+        return { ...s, library: library.shown === s.library.shown ? library : settleLibrary(ixRef.current, library) };
       }),
-    [update, current, ix],
+    [update, current],
   );
-  const setTab = useCallback((fn: (t: CanvasTab) => CanvasTab) => update((s) => ({ ...s, tabs: s.tabs.map((t) => (t.id === current ? settledTab(ix, t, fn(t)) : t)) })), [update, current, ix]);
+  /** Everything gets its place written down first, so that only what moved changes. */
+  const movePlacesOf = useCallback(
+    (moved: Record<string, Point>) =>
+      update((s) => {
+        const at = ixRef.current;
+        if (current === LIBRARY) return { ...s, library: movePlaces(at, settleLibrary(at, s.library), moved) };
+        return { ...s, tabs: s.tabs.map((t) => (t.id === current ? { ...t, board: movePlaces(at, settleTab(at, t).board, moved) } : t)) };
+      }),
+    [update, current],
+  );
+  const setTab = useCallback((fn: (t: CanvasTab) => CanvasTab) => update((s) => ({ ...s, tabs: s.tabs.map((t) => (t.id === current ? settledTab(ixRef.current, t, fn(t)) : t)) })), [update, current]);
 
   // ---------- library ----------
 
@@ -211,15 +224,22 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
 
   /** False when there is no room for one more. */
   const newTab = (folder?: DraftFolder): boolean => {
+    const full = () => toast({ kind: 'info', title: `O canva guarda até ${MAX_TABS} abas`, detail: 'Feche uma aba para abrir outra. As pastas já salvas continuam no disco.' });
     if (state.tabs.length >= MAX_TABS) {
-      toast({ kind: 'info', title: `O canva guarda até ${MAX_TABS} abas`, detail: 'Feche uma aba para abrir outra. As pastas já salvas continuam no disco.' });
+      full();
       return false;
     }
     const id = newId();
     update((s) => {
+      // made again after a lost answer, or on top of what another window did
+      if (s.tabs.some((t) => t.id === id)) return s;
+      if (s.tabs.length >= MAX_TABS) {
+        full();
+        return s;
+      }
       let n = s.tabs.length + 1;
       while (s.tabs.some((t) => t.name === `Aba ${n}`)) n++;
-      return { ...s, tabs: [...s.tabs, settleTab(ix, { id, name: `Aba ${n}`, board: { positions: {}, shown: [] }, folders: folder ? [folder] : [] })] };
+      return { ...s, tabs: [...s.tabs, settleTab(ixRef.current, { id, name: `Aba ${n}`, board: { positions: {}, shown: [] }, folders: folder ? [folder] : [] })] };
     });
     go(id);
     return true;
@@ -249,7 +269,7 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
     const editing = dialog?.folder;
     if (editing) return setTab((t) => ({ ...t, folders: t.folders.map((f) => (f.id === editing.id ? { ...f, name, description } : f)) }));
     const folder: DraftFolder = { id: newId(), name, description, refs: [], playbook: null, base: [] };
-    if (tab) setTab((t) => ({ ...t, folders: [...t.folders, folder] }));
+    if (tab) setTab((t) => (t.folders.some((f) => f.id === folder.id) ? t : { ...t, folders: [...t.folders, folder] }));
     else if (!newTab(folder)) return;
     // next step: skills to put in it, with room to drop them
     setTray(true);
@@ -282,9 +302,10 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
             (c) => setSaved((s) => s && s.name === name && s.refs === refs ? { ...s, after: c.playbooks.find((p) => p.name === name)?.hash ?? null } : s),
             () => setSaved(null),
           );
+          // the lines stay as they are: another window may have added some since
           updateStored((s) => ({
             ...s,
-            tabs: s.tabs.map((t) => (t.id === at ? { ...t, folders: t.folders.map((x) => (x.id === f.id ? { ...x, refs, playbook: disk?.name ?? f.name, base: refs.map((r) => r.id) } : x)) } : t)),
+            tabs: s.tabs.map((t) => (t.id === at ? { ...t, folders: t.folders.map((x) => (x.id === f.id ? { ...x, playbook: disk?.name ?? f.name, base: refs.map((r) => r.id) } : x)) } : t)),
           }));
         },
       },
@@ -358,7 +379,7 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
     const before = board.positions;
     setBoard((b) => ({ ...b, positions: tab ? arrangeTab({ ...tab, board: b }) : {} }));
     setFitKey((k) => k + 1);
-    toast({ kind: 'info', title: 'Canva organizado', action: { label: 'Desfazer', onClick: () => setBoard((b) => ({ ...b, positions: before })) } });
+    toast({ kind: 'info', title: 'Canva organizado', action: { label: 'Desfazer', onClick: () => setBoard((b) => ({ ...b, positions: { ...b.positions, ...before } })) } });
   };
   const showAll = () => {
     setBoard((b) => show(b, catalog.packages.flatMap((p) => ix.refsOfPackage(p.id))));
@@ -530,7 +551,7 @@ function Canvas({ catalog, inv, state: stored, update: updateStored }: { catalog
                 center={center}
                 onSelect={select}
                 onToggle={toggle}
-                onMove={(positions) => setBoard((b) => (tab ? { ...b, positions: { ...b.positions, ...positions } } : movePlaces(ix, b, positions)))}
+                onMove={movePlacesOf}
                 onViewport={(viewport) => setBoard((b) => ({ ...b, viewport }))}
                 onLink={link}
                 onDropSkill={dropSkill}

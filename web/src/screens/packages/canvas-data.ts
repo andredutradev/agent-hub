@@ -393,14 +393,15 @@ export function syncDrafts(state: CanvasState, ix: Index): CanvasState {
   let changed = false;
   const tabs = state.tabs.map((t) => {
     const folders = t.folders.map((f) => {
-      // no playbook yet, but one with this name is on disk: the save went through and its answer was lost
-      const name = f.playbook ?? (ix.playbook(f.name)?.editable ? f.name : null);
+      // no playbook on disk yet, but one with its name is: the save went through and its answer was lost
+      const found = (f.playbook === null || !ix.playbook(f.playbook)) && ix.playbook(f.name)?.editable && f.name !== f.playbook;
+      const name = found ? f.name : f.playbook;
       const disk = name === null ? undefined : ix.playbook(name);
       const own = new Map(disk?.refs.map((r) => [r.id, r.skillId ?? r.id]));
       const canon = (id: string) => own.get(id) ?? ix.canon(id);
       const draft = once(f.refs.map((r) => ({ id: canon(r.id), name: r.name })));
       const onDisk = disk && once(disk.refs.map((r) => ({ id: canon(r.id), name: r.name })));
-      const refs = onDisk ? mergeRefs(f.base.map(canon), draft, onDisk) : draft;
+      const refs = onDisk ? mergeRefs(found ? [] : f.base.map(canon), draft, onDisk) : draft;
       const base = onDisk ? onDisk.map((r) => r.id) : f.base;
       const next = { ...f, playbook: disk ? name : f.playbook, refs, base, description: disk ? disk.description : f.description };
       if (sameRefs(refs, f.refs) && base.join() === f.base.join() && next.description === f.description && next.playbook === f.playbook) return f;
@@ -435,11 +436,28 @@ export const slug = (s: string) =>
 
 export const isShown = (board: Board, id: string) => board.shown.some((s) => s.id === id);
 
-/** Adds skills to a board. Their places come from the model unless `at` gives one. */
+/** `p` would sit on top of something, one hiding the other. Closer than usual is fine: a person may have wanted it. */
+const covered = (p: Point, taken: Rect[]) => taken.some((t) => Math.abs(p.x - t.x) < t.w / 2 && Math.abs(p.y - t.y) < t.h / 2);
+
+/**
+ * Adds skills to a board. Their places come from the model unless `at` gives one. A skill shown before returns to
+ * where it was, unless something else is there now.
+ */
 export function show(board: Board, refs: SkillRef[], at?: Point): Board {
   const add = refs.filter((r, i) => !isShown(board, r.id) && refs.findIndex((x) => x.id === r.id) === i).map(({ id, name }) => ({ id, name }));
-  const positions = at && refs[0] ? { ...board.positions, [skillNode(refs[0].id)]: at } : board.positions;
-  return add.length || at ? { ...board, positions, shown: [...board.shown, ...add] } : board;
+  if (!add.length && !at) return board;
+  const positions = { ...board.positions };
+  const visible = new Set(board.shown.map((s) => skillNode(s.id)));
+  const taken = Object.entries(positions).flatMap(([k, p]): Rect[] => (!k.startsWith('skill:') ? [{ ...p, ...OBJECT }] : visible.has(k) ? [{ ...p, ...SKILL }] : []));
+  for (const s of add) {
+    const k = skillNode(s.id);
+    const old = positions[k];
+    if (!old) continue;
+    if (covered(old, taken)) delete positions[k];
+    else taken.push({ ...old, ...SKILL });
+  }
+  if (at && refs[0]) positions[skillNode(refs[0].id)] = at;
+  return { ...board, positions, shown: [...board.shown, ...add] };
 }
 
 /** Removes skills from view. Their places are kept: shown again, they come back to where they were. */
