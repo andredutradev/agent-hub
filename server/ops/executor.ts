@@ -191,7 +191,7 @@ export class Executor {
 async function materialize(u: StoredStep): Promise<Step> {
   if (u.kind !== 'writeFile') return u;
   if ('backupPath' in u) {
-    const s: Step = { kind: 'writeFile', path: u.path, content: await readFile(u.backupPath, 'utf8') };
+    const s: Step = { kind: 'writeFile', path: u.path, content: await readFile(u.backupPath, 'utf8'), backupPath: u.backupPath };
     if (u.allowExternal) s.allowExternal = true;
     return s;
   }

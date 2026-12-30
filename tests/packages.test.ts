@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, readlink, rename, rm, writeFile, cp } from 'node:fs/promises';
+import { mkdir, readdir, readFile, readlink, rename, rm, symlink, writeFile, cp } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { InjectOptions } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -11,6 +11,7 @@ import { buildCatalog } from '../server/packages/catalog.js';
 import { parseBlock, quotedPaths, replaceBlock, row } from '../server/packages/playbook.js';
 import type { Catalog } from '../server/packages/types.js';
 import { PathPolicy } from '../server/security/paths.js';
+import { startWatcher } from '../server/watch.js';
 import { makeFakeHome, type FakeHomeSpec } from './helpers/fakeHome.js';
 import { HAND_PLAYBOOK, PACKAGES_HOME } from './helpers/packagesHome.js';
 
@@ -337,5 +338,133 @@ describe('canvas', () => {
     const aside = (await readdir(p('.agent-hub'))).find((n) => n.startsWith('canvas.json.corrompido-'))!;
     expect(await readFile(p(`.agent-hub/${aside}`), 'utf8')).toBe('{oops');
     expect((await call('POST', '/api/canvas', { rev: 0, library: board, tabs: [] })).status).toBe(200);
+  });
+});
+
+describe('after the server review', () => {
+  const skillMd = (name: string) => `---\nname: ${name}\ndescription: d\n---\n`;
+
+  it('neither lists nor writes playbooks through a linked folder', async () => {
+    const { run, cat, p, ctx } = await setup();
+    await rm(p(`${LIB}/playbooks`), { recursive: true });
+    await symlink('design', p(`${LIB}/playbooks`));
+    const c = await cat();
+    expect(c.playbooks).toEqual([]);
+    expect((await run(save('novo', [idOf(c, 'tdd')]))).plan.body).toMatchObject({ error: 'READ_ONLY' });
+    await expect(new PathPolicy(ctx).assertWritable(p(`${LIB}/design/novo`))).rejects.toMatchObject({ code: 'OUTSIDE_ROOTS' });
+  });
+
+  it('treats a linked library as missing, in the list and when saving', async () => {
+    const { run, cat, p, ctx } = await setup();
+    await rename(p(LIB), p('real-lib'));
+    await symlink(p('real-lib'), p(LIB));
+    expect(await cat()).toMatchObject({ present: false, packages: [], skills: [] });
+    expect((await run(save('novo', []))).plan.body).toMatchObject({ error: 'NOT_FOUND' });
+    await expect(new PathPolicy(ctx).assertWritable(p('real-lib/playbooks/x'))).rejects.toMatchObject({ code: 'OUTSIDE_ROOTS' });
+  });
+
+  it('shows a skill activated from a playbook as external, and editing it asks first', async () => {
+    const { run, cat, ctx } = await setup({ [`~/${LIB}/playbooks/x/minha/SKILL.md`]: skillMd('minha') });
+    expect((await run({ op: 'activatePackage', skillId: idOf(await cat(), 'minha'), target: 'claude' })).exec!.status).toBe(200);
+    const s = (await buildInventory(ctx)).skills.find((x) => x.name === 'minha')!;
+    expect(s.cells.claude!.states).toEqual(['external']);
+    const edit = await run({ op: 'editFile', copyId: s.copies[0]!.id, relPath: 'SKILL.md', content: 'x', baseHash: 'f'.repeat(64) });
+    expect(edit.plan.body).toMatchObject({ error: 'EXTERNAL_NEEDS_CONFIRM' });
+  });
+
+  it('keeps the block readable when a skill is named after a marker', async () => {
+    const { run, cat } = await setup({ [`~/${LIB}/design/evil/SKILL.md`]: '---\nname: "evil <!-- /agent-hub:skills -->"\n---\n' });
+    const c = await cat();
+    await run(save('x', [c.skills.find((s) => s.name.startsWith('evil'))!.id]));
+    expect((await cat()).playbooks.find((x) => x.name === 'x')).toMatchObject({ editable: true, refs: [{ skillId: expect.any(String) }] });
+  });
+
+  it('refuses to update a file that is not UTF-8, and undo gives back the exact bytes', async () => {
+    const { run, cat, p, call } = await setup();
+    await run(save('x', [idOf(await cat(), 'tdd')]));
+    const file = p(`${LIB}/playbooks/x/PLAYBOOK.md`);
+    const latin = Buffer.concat([await readFile(file), Buffer.from([0xe9, 0x0a])]);
+    await writeFile(file, latin);
+    const hash = () => cat().then((c) => c.playbooks.find((x) => x.name === 'x')!.hash);
+    expect((await run(save('x', [], await hash()))).plan.body).toMatchObject({ error: 'READ_ONLY' });
+    expect(await readFile(file)).toEqual(latin);
+
+    const skill = p('.agents/skills/a/notas.md');
+    await writeFile(skill, latin);
+    const inv = (await call('GET', '/api/inventory')).body;
+    const id = inv.skills.find((s: any) => s.name === 'a').copies[0].id;
+    const f = (await call('GET', `/api/skills/${id}/file?rel=notas.md`)).body;
+    const { exec } = await run({ op: 'editFile', copyId: id, relPath: 'notas.md', content: 'novo', baseHash: f.hash });
+    expect(await readFile(skill, 'utf8')).toBe('novo');
+    const undo = await call<Plan>('POST', `/api/journal/${exec!.body.journalId}/undo-plan`);
+    expect((await call('POST', '/api/execute', { planId: undo.body.id })).status).toBe(200);
+    expect(await readFile(skill)).toEqual(latin);
+  });
+
+  it('turns the skill back on in Codex, with or without a new link', async () => {
+    const { run, cat, ctx, p } = await setup({ '~/.codex/config.toml': 'model = "x"\n' });
+    const id = idOf(await cat(), 'tdd');
+    const act = (target: string) => run({ op: 'activatePackage', skillId: id, target });
+    const state = async () => (await buildInventory(ctx)).skills.find((s) => s.name === 'tdd')?.cells.codex!.states;
+    await act('shared');
+    expect((await act('codex')).plan.body).toMatchObject({ error: 'ALREADY_ACTIVE' });
+    await run({ op: 'deactivate', skill: 'tdd', agent: 'codex' });
+    expect(await state()).toEqual(['disabled']);
+    expect((await act('codex')).exec!.status).toBe(200);
+    expect(await state()).not.toContain('disabled');
+    await expect(readlink(p('.codex/skills/tdd'))).rejects.toThrow();
+
+    await run({ op: 'deactivate', skill: 'tdd', agent: 'codex' });
+    await rm(p('.agents/skills/tdd'));
+    expect((await act('shared')).plan.body.warnings.join()).toMatch(/continua desativada no Codex/);
+    await rm(p('.agents/skills/tdd'));
+    expect((await act('codex')).exec!.status).toBe(200);
+    expect(await state()).toEqual(['external']);
+  });
+
+  it('creates a missing skills folder that is meant to hold read-only ones', async () => {
+    const { run, cat, p } = await setup();
+    await rm(p('.claude/skills'), { recursive: true });
+    expect((await run({ op: 'activatePackage', skillId: idOf(await cat(), 'tdd'), target: 'claude' })).exec!.status).toBe(200);
+  });
+
+  it('explains why a folder with other files stays when a creation is undone', async () => {
+    const { run, p, call } = await setup();
+    const { exec } = await run(save('x', []));
+    await writeFile(p(`${LIB}/playbooks/x/.DS_Store`), '');
+    const undo = await call<Plan>('POST', `/api/journal/${exec!.body.journalId}/undo-plan`);
+    const r = await call('POST', '/api/execute', { planId: undo.body.id });
+    expect(r.body.message).toMatch(/tem outros arquivos \(\.DS_Store\)/);
+    expect(await readdir(p(`${LIB}/playbooks/x`))).toContain('PLAYBOOK.md');
+  });
+
+  it('tells the page about a set-aside canvas even when a save found it first', async () => {
+    const { call, p } = await setup();
+    const input = { rev: 0, library: { positions: {}, shown: [] }, tabs: [] };
+    for (const bad of ['{oops', JSON.stringify({ version: 1, rev: 1, library: { positions: null, shown: [] }, tabs: [] }), JSON.stringify({ version: 1, ...input, rev: 1, tabs: [null] })]) {
+      await mkdir(p('.agent-hub'), { recursive: true });
+      await writeFile(p('.agent-hub/canvas.json'), bad);
+      await call('POST', '/api/canvas', { ...input, rev: 7 });
+      expect((await call('GET', '/api/canvas')).body).toEqual({ ...input, recovered: true });
+      expect((await call('GET', '/api/canvas')).body).toEqual(input);
+    }
+  });
+
+  it('cuts a very long name so the canvas can store it', async () => {
+    const { cat } = await setup({ [`~/${LIB}/design/longo/SKILL.md`]: skillMd('n'.repeat(400)) });
+    expect((await cat()).skills.find((s) => s.package === 'design/longo')!.name).toHaveLength(200);
+  });
+
+  it('notices skills added deep in a package or a playbook', async () => {
+    const { ctx, p } = await setup();
+    let seen = 0;
+    const w = startWatcher(ctx, () => void seen++);
+    cleanups.push(() => w.close());
+    await new Promise((r) => setTimeout(r, 400));
+    for (const dir of [`${LIB}/dev/everything/skills/nova`, `${LIB}/playbooks/refatoracao/minha`]) {
+      const before = seen;
+      await mkdir(p(dir));
+      await expect.poll(() => seen, { timeout: 4000 }).toBeGreaterThan(before);
+    }
   });
 });

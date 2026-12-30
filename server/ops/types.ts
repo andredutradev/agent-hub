@@ -9,7 +9,8 @@ export type Step =
   | { kind: 'move'; from: string; to: string }
   | { kind: 'copyDir'; from: string; to: string }
   | { kind: 'trash'; path: string }
-  | { kind: 'writeFile'; path: string; content: string; allowExternal?: boolean }
+  /** `backupPath` (undo only): written byte for byte from there; `content` is then just what the preview shows. */
+  | { kind: 'writeFile'; path: string; content: string; allowExternal?: boolean; backupPath?: string }
   /** Undo of trash (R9): puts a trash entry's items back where they were. */
   | { kind: 'restoreTrash'; entryId: string };
 

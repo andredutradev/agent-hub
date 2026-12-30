@@ -155,7 +155,7 @@ export async function validateStep(step: Step, policy: PathPolicy, trash: TrashS
   switch (step.kind) {
     case 'mkdir':
     case 'rmdir':
-      await policy.assertWritable(step.path);
+      await policy.assertWritable(step.path, { emptyDir: true });
       return;
     case 'writeFile': {
       const real = await policy.assertWritable(step.path, { allowExternal: step.allowExternal });
@@ -245,7 +245,7 @@ export async function applyStep(
   const { policy } = deps;
   switch (step.kind) {
     case 'mkdir': {
-      const real = await policy.assertWritable(step.path);
+      const real = await policy.assertWritable(step.path, { emptyDir: true });
       await mustNotExist(real);
       await parentMustExist(real);
       await mkdir(real);
@@ -253,10 +253,16 @@ export async function applyStep(
       return { undo: [undo], journalUndo: same(undo), after: { [real]: await fpAfter(real) } };
     }
     case 'rmdir': {
-      const real = await policy.assertWritable(step.path);
+      const real = await policy.assertWritable(step.path, { emptyDir: true });
       const st = await lst(real);
       if (!st?.isDirectory()) throw new ExecError('STEP_FAILED', `não é uma pasta: ${step.path}`, { paths: [step.path] });
-      await rmdir(real); // ENOTEMPTY when something is inside: never recursive
+      try {
+        await rmdir(real); // never recursive
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOTEMPTY') throw e;
+        const inside = (await readdir(real)).slice(0, 3).join(', ');
+        throw new ExecError('STEP_FAILED', `a pasta tem outros arquivos (${inside}) e não foi removida: ${step.path}`, { paths: [step.path] });
+      }
       const undo: Step = { kind: 'mkdir', path: real };
       return { undo: [undo], journalUndo: same(undo), after: { [real]: 'absent' } };
     }
@@ -346,7 +352,7 @@ export async function applyStep(
         undo = { kind: 'trash', path: real }; // R4
         journalUndo = undo;
       }
-      await writeFileAtomic(real, step.content);
+      await writeFileAtomic(real, step.backupPath === undefined ? step.content : await readFile(step.backupPath));
       const after: Record<string, string> = { [real]: await fpAfter(real) };
       if (step.path !== real) after[step.path] = await fpAfter(step.path);
       return { undo: [undo], journalUndo: [journalUndo], after };
@@ -369,7 +375,7 @@ export async function applyStep(
  * recreated even if its target is gone (it was like that before).
  */
 export async function revertStep(u: Step | StoredStep, ctx: Ctx, deps: StepDeps): Promise<void> {
-  if (u.kind === 'writeFile' && 'backupPath' in u) {
+  if (u.kind === 'writeFile' && 'backupPath' in u && u.backupPath !== undefined) {
     const real = await deps.policy.assertWritable(u.path, { allowExternal: u.allowExternal });
     await writeFileAtomic(real, await readFile(u.backupPath));
     return;

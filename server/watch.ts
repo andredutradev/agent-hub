@@ -1,4 +1,5 @@
-import { basename, sep } from 'node:path';
+import { readdirSync } from 'node:fs';
+import { basename, join, sep } from 'node:path';
 import { watch } from 'chokidar';
 import type { Ctx } from './ctx.js';
 
@@ -15,8 +16,21 @@ export function watchedPaths(ctx: Ctx): string[] {
     if (a.plugins?.kind === 'claude') out.add(a.plugins.settings);
     if (a.plugins?.kind === 'codex') out.add(a.plugins.config);
   }
-  if (ctx.config.packages) out.add(ctx.config.packages.root);
+  if (ctx.config.packages) out.add(ctx.config.packages.root).add(ctx.config.packages.playbooks);
   return [...out];
+}
+
+/** `skills/` of each package, too deep for the watch on the library. A package added later is covered after a restart. */
+function packageSkillDirs(root: string): string[] {
+  const subdirs = (dir: string) => {
+    try {
+      return readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.') && !IGNORED.has(d.name)).map((d) => join(dir, d.name));
+    } catch {
+      return [];
+    }
+  };
+  const first = subdirs(root);
+  return [...first, ...first.flatMap(subdirs)].flatMap(subdirs).filter((d) => basename(d) === 'skills');
 }
 
 /**
@@ -26,23 +40,28 @@ export function watchedPaths(ctx: Ctx): string[] {
 export function startWatcher(ctx: Ctx, onChange: () => void): { close(): Promise<void> } {
   const hub = ctx.hubDir;
   let timer: NodeJS.Timeout | undefined;
-  const watcher = watch(watchedPaths(ctx), {
-    followSymlinks: false,
-    depth: 2,
-    ignoreInitial: true,
-    ignored: (p: string) => p === hub || p.startsWith(hub + sep) || IGNORED.has(basename(p)),
-  });
-  watcher.on('all', () => {
-    clearTimeout(timer);
-    timer = setTimeout(onChange, DEBOUNCE_MS);
-  });
-  watcher.on('error', () => {
-    /* a root that vanished or is unreadable: the next scan shows it */
-  });
+  const start = (paths: string[], depth: number) => {
+    const w = watch(paths, {
+      followSymlinks: false,
+      depth,
+      ignoreInitial: true,
+      ignored: (p: string) => p === hub || p.startsWith(hub + sep) || IGNORED.has(basename(p)),
+    });
+    w.on('all', () => {
+      clearTimeout(timer);
+      timer = setTimeout(onChange, DEBOUNCE_MS);
+    });
+    w.on('error', () => {
+      /* a root that vanished or is unreadable: the next scan shows it */
+    });
+    return w;
+  };
+  const watchers = [start(watchedPaths(ctx), 2)];
+  if (ctx.config.packages) watchers.push(start(packageSkillDirs(ctx.config.packages.root), 0));
   return {
     async close() {
       clearTimeout(timer);
-      await watcher.close();
+      await Promise.all(watchers.map((w) => w.close()));
     },
   };
 }

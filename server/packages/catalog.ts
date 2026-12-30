@@ -4,6 +4,7 @@ import { basename, join, relative, resolve, sep } from 'node:path';
 import type { Ctx } from '../ctx.js';
 import { readFrontmatter } from '../discovery/scan.js';
 import type { SkillCopy } from '../discovery/types.js';
+import { playbooksInPlace } from '../security/paths.js';
 import { parseBlock, PLAYBOOK_FILE, quotedPaths, titleAndDescription } from './playbook.js';
 import type { Catalog, PackageInfo, PackageSkill, PlaybookInfo, PlaybookRef } from './types.js';
 
@@ -11,6 +12,8 @@ import type { Catalog, PackageInfo, PackageSkill, PlaybookInfo, PlaybookRef } fr
 const DEPTH = 4;
 const MAX_PLAYBOOK = 1024 * 1024;
 const SKIP = new Set(['node_modules']);
+/** Longer names are cut: they are labels here, and the canvas file limits them. */
+const MAX_NAME = 200;
 
 /** Same id as an installed copy at that path (scan.ts). */
 export const skillIdOf = (path: string) => createHash('sha1').update(path).digest('hex').slice(0, 12);
@@ -50,7 +53,7 @@ async function packageSkillFolders(dir: string): Promise<string[]> {
 async function toSkill(path: string, root: string, where: { package: string } | { playbook: string }): Promise<PackageSkill> {
   const frontmatter = await readFrontmatter(path);
   const id = skillIdOf(path);
-  const name = frontmatter.name?.trim() || basename(path);
+  const name = (frontmatter.name?.trim() || basename(path)).slice(0, MAX_NAME);
   const copy: SkillCopy = {
     id,
     name,
@@ -91,7 +94,7 @@ export function resolveRefs(
     if (refs.has(id)) continue;
     const same = named(library, w.name);
     const skill = byPath.get(fold(w.path)) ?? named(inner, w.name)[0] ?? (same.length === 1 ? same[0] : undefined);
-    refs.set(id, { id, name: skill?.name ?? w.name, skillId: skill?.id ?? null });
+    refs.set(id, { id, name: (skill?.name ?? w.name).slice(0, MAX_NAME), skillId: skill?.id ?? null });
   }
   // skills put in the folder by hand, unless they are a copy of one already listed
   const listed = new Set([...refs.values()].flatMap((r) => [fold(r.name), r.skillId ?? '']));
@@ -136,6 +139,7 @@ export async function buildCatalog(ctx: Ctx): Promise<Catalog> {
   const cfg = ctx.config.packages;
   if (!cfg) return { root: null, present: false, groups: [], packages: [], skills: [], playbooks: [] };
   const root = resolve(cfg.root);
+  if (!(await isFolder(root))) return { root, present: false, groups: [], packages: [], skills: [], playbooks: [] };
   const playbooksDir = resolve(cfg.playbooks);
   const packages: PackageInfo[] = [];
   const skills: PackageSkill[] = [];
@@ -156,10 +160,10 @@ export async function buildCatalog(ctx: Ctx): Promise<Catalog> {
 
   const playbooks: PlaybookInfo[] = [];
   const library = [...skills];
-  for (const name of await subdirs(playbooksDir)) {
+  for (const name of playbooksInPlace(cfg) ? await subdirs(playbooksDir) : []) {
     const { info, inner } = await readPlaybook(name, join(playbooksDir, name), root, library);
     playbooks.push(info);
     skills.push(...inner);
   }
-  return { root, present: await isFolder(root), groups: [...new Set(packages.map((p) => p.group))], packages, skills, playbooks };
+  return { root, present: true, groups: [...new Set(packages.map((p) => p.group))], packages, skills, playbooks };
 }

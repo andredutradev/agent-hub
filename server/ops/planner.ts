@@ -133,7 +133,7 @@ function planOne(req: OpRequest, inv: Inventory, ctx: Ctx, st: PlanState): Promi
     case 'savePlaybook':
       return planSavePlaybook(req, ctx, st);
     case 'activatePackage':
-      return planActivatePackage(req, inv, ctx);
+      return planActivatePackage(req, inv, ctx, st);
     default:
       throw new PlanError('NOT_FOUND', `operação desconhecida: ${(req as { op: unknown }).op}`);
   }

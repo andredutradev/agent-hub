@@ -70,11 +70,22 @@ export const CANVAS_SCHEMA = obj({
   },
 });
 
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isPoint = (v: unknown) => isObj(v) && Number.isFinite(v.x) && Number.isFinite(v.y);
+const isRefs = (v: unknown) => Array.isArray(v) && v.every((r) => isObj(r) && typeof r.id === 'string' && typeof r.name === 'string');
+const isBoard = (v: unknown) =>
+  isObj(v) && isObj(v.positions) && Object.values(v.positions).every(isPoint) && isRefs(v.shown) && (v.viewport === undefined || (isPoint(v.viewport) && Number.isFinite((v.viewport as Point & { zoom: number }).zoom)));
+const isFolder = (v: unknown) =>
+  isObj(v) && [v.id, v.name, v.description].every((s) => typeof s === 'string') && isRefs(v.refs) && (v.playbook === null || typeof v.playbook === 'string') && Array.isArray(v.base) && v.base.every((b) => typeof b === 'string');
+const isTab = (v: unknown) => isObj(v) && typeof v.id === 'string' && typeof v.name === 'string' && isBoard(v.board) && Array.isArray(v.folders) && v.folders.every(isFolder);
+
 const empty = (): CanvasState => ({ rev: 0, library: { positions: {}, shown: [] }, tabs: [] });
 
 /** `~/.agent-hub/canvas.json`: where each object sits, and the drafts of the tabs. One write at a time. */
 export class CanvasStore {
   private queue: Promise<unknown> = Promise.resolve();
+  /** A file was set aside and no page was told yet (a save may be what found it). */
+  private recovered = false;
   constructor(private readonly ctx: Ctx) {}
 
   private get file() {
@@ -88,7 +99,12 @@ export class CanvasStore {
   }
 
   load(): Promise<CanvasState> {
-    return this.serial(() => this.read());
+    return this.serial(async () => {
+      const state = await this.read();
+      if (!this.recovered) return state;
+      this.recovered = false;
+      return { ...state, recovered: true };
+    });
   }
 
   /** Stores the canvas and returns its new revision; refused when another window saved since `input.rev`. */
@@ -112,7 +128,7 @@ export class CanvasStore {
     }
     try {
       const { version, rev, library, tabs } = JSON.parse(text) as CanvasState & { version: unknown };
-      if (version !== VERSION || !Number.isInteger(rev) || typeof library?.positions !== 'object' || !Array.isArray(library.shown) || !Array.isArray(tabs)) {
+      if (version !== VERSION || !Number.isInteger(rev) || !isBoard(library) || !Array.isArray(tabs) || !tabs.every(isTab)) {
         throw new Error('formato desconhecido');
       }
       return { rev, library, tabs };
@@ -120,7 +136,8 @@ export class CanvasStore {
       // never overwritten: set aside, so the person can still look at it
       const stamp = this.ctx.now().toISOString().replace(/[:.]/g, '-');
       await rename(this.file, `${this.file}.corrompido-${stamp}`);
-      return { ...empty(), recovered: true };
+      this.recovered = true;
+      return empty();
     }
   }
 }

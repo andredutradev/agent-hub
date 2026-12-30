@@ -1,13 +1,16 @@
 import { createHash } from 'node:crypto';
+import { realpath } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import type { Ctx } from '../ctx.js';
+import { codexPlugins } from '../discovery/codexConfig.js';
 import type { Inventory } from '../discovery/types.js';
 import { buildCatalog, rowTarget, skillIdOf } from '../packages/catalog.js';
 import { newPlaybook, parseBlock, PLAYBOOK_FILE, replaceBlock, row, type Row } from '../packages/playbook.js';
 import type { Catalog } from '../packages/types.js';
-import { InvalidName, validateSkillName } from '../security/paths.js';
+import { removeSkillDisable } from '../edits/codexToml.js';
+import { InvalidName, playbooksInPlace, validateSkillName } from '../security/paths.js';
 import { PlanError } from './errors.js';
-import { agentOf, exists, part, samePath, writeRoot, type PlanPart, type PlanState, type Req } from './planLinks.js';
+import { agentOf, blocksFor, editCodex, exists, isCodex, part, samePath, writeRoot, type PlanPart, type PlanState, type Req } from './planLinks.js';
 import type { Step } from './types.js';
 
 function rowFor(id: string, cat: Catalog, dir: string): Row {
@@ -21,7 +24,8 @@ export async function planSavePlaybook(req: Req<'savePlaybook'>, ctx: Ctx, st: P
   const cfg = ctx.config.packages;
   if (!cfg) throw new PlanError('NOT_FOUND', 'a pasta de pacotes não está configurada');
   const cat = await buildCatalog(ctx);
-  if (!cat.present) throw new PlanError('NOT_FOUND', `a pasta de pacotes não existe: ${cfg.root}`);
+  if (!cat.present) throw new PlanError('NOT_FOUND', `a pasta de pacotes não existe ou é um link: ${cfg.root}`);
+  if (!playbooksInPlace(cfg)) throw new PlanError('READ_ONLY', `a pasta de playbooks é um link para outro lugar; o painel não grava nela: ${cfg.playbooks}`);
   const refs = [...new Set(req.refs)];
   const playbooks = resolve(cfg.playbooks);
 
@@ -53,6 +57,8 @@ export async function planSavePlaybook(req: Req<'savePlaybook'>, ctx: Ctx, st: P
   if (createHash('sha256').update(bytes).digest('hex') !== req.baseHash) {
     throw new PlanError('STALE', `o playbook ${info.name} mudou desde que foi aberto; recarregue`);
   }
+  // rewriting a file in another encoding would change the text around the block too
+  if (!Buffer.from(text, 'utf8').equals(bytes)) throw new PlanError('READ_ONLY', `${PLAYBOOK_FILE} de ${info.name} não está em UTF-8; converta o arquivo antes de salvar pelo painel`);
   // a kept row stays as written, even when its skill moved or is gone: its path is what identifies it on the canvas
   const kept = new Map<string, Row>();
   let outside = 0;
@@ -80,7 +86,7 @@ function validateName(name: string): void {
 }
 
 /** Links a library skill into ~/.agents/skills or an agent's folder, under the skill's own name. Nothing is copied. */
-export async function planActivatePackage(req: Req<'activatePackage'>, inv: Inventory, ctx: Ctx): Promise<PlanPart> {
+export async function planActivatePackage(req: Req<'activatePackage'>, inv: Inventory, ctx: Ctx, st: PlanState): Promise<PlanPart> {
   const skill = (await buildCatalog(ctx)).skills.find((s) => s.id === req.skillId);
   if (!skill) throw new PlanError('NOT_FOUND', 'a skill não existe mais na pasta de pacotes; recarregue');
   const agent = req.target === 'shared' ? null : agentOf(ctx, req.target);
@@ -92,18 +98,41 @@ export async function planActivatePackage(req: Req<'activatePackage'>, inv: Inve
     validateSkillName(name);
   } catch {
     name = basename(skill.copy.path);
-    validateSkillName(name);
+    validateName(name);
   }
+  const title = `Ativar ${name} ${where}`;
+  const real = await realpath(skill.copy.path);
   const link = join(root, name);
-  const there = inv.skills.flatMap((s) => s.copies).find((c) => samePath(c.path, link));
-  if (there && samePath(there.realPath, skill.copy.path)) throw new PlanError('ALREADY_ACTIVE', `${name} já está ativa ${where}`);
-  if (there || (await exists(link))) throw new PlanError('NAME_TAKEN', `já existe uma skill chamada ${name} ${where}`);
+  const linked = inv.skills.flatMap((s) => s.copies.filter((c) => samePath(c.realPath, real)).map((copy) => ({ copy, cells: s.cells })));
+  const reaches = (id: string) => linked.some(({ copy, cells }) => cells[id]?.copyIds.includes(copy.id));
+
+  // Codex keeps a skill off by its folder, however it gets there: a link alone would not turn it back on
+  const steps: Step[] = [];
+  const codexVerify: PlanPart['codexVerify'] = [];
+  if (agent && isCodex(ctx, agent.id)) {
+    steps.push(
+      ...(await editCodex(ctx, st, async (text) => {
+        for (const p of await blocksFor(text, real)) text = removeSkillDisable(text, p);
+        return text;
+      })),
+    );
+    if (steps.length) codexVerify.push({ skillMd: join(real, 'SKILL.md'), expectVisible: true });
+  }
+  if (agent ? reaches(agent.id) : linked.some(({ copy }) => copy.root.owner === 'shared')) {
+    if (steps.length) return part(title, steps, [], codexVerify);
+    throw new PlanError('ALREADY_ACTIVE', `${name} já está ativa ${where}`);
+  }
+  if (await exists(link)) throw new PlanError('NAME_TAKEN', `já existe uma skill chamada ${name} ${where}`);
+
   const warnings: string[] = [];
   for (const a of ctx.config.agents) {
     const sees = agent ? a.id === agent.id : a.readsShared === 'direct';
+    if (!sees) continue;
     const states = inv.skills.find((s) => s.name === name)?.cells[a.id]?.states ?? ['off'];
-    if (sees && !states.includes('off')) warnings.push(`${a.name} já usa outra skill chamada ${name}; ficará com as duas`);
+    if (!agent && isCodex(ctx, a.id) && (await blocksFor(await st.text(codexPlugins(ctx)!.config), real)).length) {
+      warnings.push(`${name} continua desativada no ${a.name}; para usar nele, ative também no ${a.name}`);
+    } else if (!states.includes('off') && !reaches(a.id)) warnings.push(`${a.name} já usa outra skill chamada ${name}; ficará com as duas`);
   }
-  const steps: Step[] = (await exists(root)) || !(await exists(dirname(root))) ? [] : [{ kind: 'mkdir', path: root }];
-  return part(`Ativar ${name} ${where}`, [...steps, { kind: 'symlink', link, target: skill.copy.path }], warnings);
+  if (!(await exists(root)) && (await exists(dirname(root)))) steps.push({ kind: 'mkdir', path: root });
+  return part(title, [...steps, { kind: 'symlink', link, target: skill.copy.path }], warnings, codexVerify);
 }

@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, normalize, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, relative, sep } from 'node:path';
 import type { Ctx } from '../ctx.js';
 
 export type PolicyCode = 'OUTSIDE_ROOTS' | 'READ_ONLY' | 'INVALID_PATH' | 'EXTERNAL_NEEDS_CONFIRM';
@@ -93,6 +93,20 @@ function mkRoot(p: string, file = false): Root {
   }
 }
 
+/**
+ * True when the playbooks folder really sits where the config says, inside the library. A link there (or in place of
+ * the library itself) would make some other folder writable, so the panel then neither lists nor writes playbooks.
+ */
+export function playbooksInPlace(pk: { root: string; playbooks: string }): boolean {
+  try {
+    const st = lstatSync(pk.root, { throwIfNoEntry: false });
+    if (st?.isSymbolicLink()) return false;
+    return same(resolveReal(normalize(pk.playbooks)), join(resolveReal(normalize(pk.root)), relative(pk.root, pk.playbooks)));
+  } catch {
+    return false;
+  }
+}
+
 function hit(roots: Root[], p: string): boolean {
   // a file root (instructions, settings, config) matches only itself, never "children"
   return roots.some((r) => (r.file ? same(p, r.real) || same(p, r.raw) : inside(r.real, p) || inside(r.raw, p)));
@@ -123,9 +137,9 @@ export class PathPolicy {
     w(config.shared.skills);
     w(config.shared.instructions, true);
     w(hubDir);
-    // only the playbooks: the rest of the package library is not a root at all, so nothing there is writable and a
-    // link from an agent folder into it still counts as external
-    if (config.packages) w(config.packages.playbooks);
+    // only the playbooks: the rest of the package library is not a root at all, so nothing there is writable
+    const playbooks = config.packages && playbooksInPlace(config.packages) ? mkRoot(config.packages.playbooks) : null;
+    if (playbooks) write.push(playbooks);
     r(config.shared.lock, true);
     r(dirname(config.shared.marketplace));
     known.push(mkRoot(config.shared.skills));
@@ -168,18 +182,20 @@ export class PathPolicy {
 
     this.write = uniq(write.filter((x) => !x.broken)); // fail closed on unresolvable roots
     this.readOnly = uniq(ro);
-    this.known = uniq([...known, ...this.write, ...this.readOnly]);
+    // the playbooks are writable but not "known": a link from an agent folder into the library is always external
+    this.known = uniq([...known, ...this.write.filter((x) => x !== playbooks), ...this.readOnly]);
     this.linkRoots = linkRoots;
     this.writeRoots = [...new Set(this.write.map((x) => x.real))];
     this.readOnlyRoots = [...new Set(this.readOnly.map((x) => x.real))];
   }
 
-  async assertWritable(p: string, o: { allowExternal?: boolean } = {}): Promise<string> {
+  /** `emptyDir`: only for making or removing an empty folder, which cannot sweep the read-only roots meant to be in it. */
+  async assertWritable(p: string, o: { allowExternal?: boolean; emptyDir?: boolean } = {}): Promise<string> {
     const lex = clean(p);
     const real = resolveReal(lex);
     if (hit(this.readOnly, real) || hit(this.readOnly, lex)) throw new PolicyError('READ_ONLY', `somente leitura: ${p}`);
     // a directory that contains a read-only root must not be a target either (recursive steps would sweep it)
-    if (this.readOnly.some((r) => inside(real, r.real) || inside(lex, r.raw) || inside(real, r.raw))) {
+    if (!o.emptyDir && this.readOnly.some((r) => inside(real, r.real) || inside(lex, r.raw) || inside(real, r.raw))) {
       throw new PolicyError('READ_ONLY', `contém uma pasta somente leitura: ${p}`);
     }
     if (hit(this.write, real)) return real;

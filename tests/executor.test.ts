@@ -221,7 +221,7 @@ describe('Executor', () => {
     expect(undo.id).not.toBe(res.journalId);
     expect(undo.requests).toEqual([]);
     expect(undo.steps[0]).toEqual({ kind: 'move', from: p('.codex/skills/cx2'), to: p('.codex/skills/cx') });
-    expect(undo.steps.at(-1)).toEqual({ kind: 'writeFile', path: p('.claude/skills/mine/SKILL.md'), content: 'antigo\n' });
+    expect(undo.steps.at(-1)).toEqual({ kind: 'writeFile', path: p('.claude/skills/mine/SKILL.md'), content: 'antigo\n', backupPath: expect.any(String) });
     expect(undo.fingerprint[p('.codex/skills/cx')]).toBe('absent');
     const r2 = await new Executor(ctx).execute(undo);
     expect(r2.status).toBe('done');

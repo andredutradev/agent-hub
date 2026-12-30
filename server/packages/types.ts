@@ -37,7 +37,7 @@ export type PlaybookInfo = {
 export type Catalog = {
   /** `packages.root` from the config; null when it is not configured. */
   root: string | null;
-  /** The folder exists on disk. */
+  /** The folder exists on disk (a link in its place does not count). */
   present: boolean;
   groups: string[];
   packages: PackageInfo[];

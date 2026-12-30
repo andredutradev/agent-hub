@@ -11,7 +11,8 @@ const ROW = /^\|\s*`([^`]+)`\s*\|[^|]*\|\s*\[SKILL\.md\]\(([^)\s]+)\)\s*\|\s*$/;
 const RULE = /^\|(\s*:?-+:?\s*\|)+\s*$/;
 const HEAD = '| Skill | Pacote | Caminho |';
 
-const cell = (s: string) => s.replace(/[\r\n|`]+/g, ' ').trim() || '-';
+// no `<` or `>` either: a skill named after a marker would break the block
+const cell = (s: string) => s.replace(/[\r\n|`<>]+/g, ' ').trim() || '-';
 const encodeRel = (rel: string) => encodeURI(rel).replace(/[()#?]/g, (c) => `%${c.charCodeAt(0).toString(16)}`);
 
 export function row(name: string, pkg: string, rel: string): Row {
