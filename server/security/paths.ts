@@ -123,6 +123,9 @@ export class PathPolicy {
     w(config.shared.skills);
     w(config.shared.instructions, true);
     w(hubDir);
+    // only the playbooks: the rest of the package library is not a root at all, so nothing there is writable and a
+    // link from an agent folder into it still counts as external
+    if (config.packages) w(config.packages.playbooks);
     r(config.shared.lock, true);
     r(dirname(config.shared.marketplace));
     known.push(mkRoot(config.shared.skills));

@@ -6,6 +6,10 @@
     "lock": "~/.agents/.skill-lock.json",
     "marketplace": "~/.agents/plugins/marketplace.json"
   },
+  "packages": {
+    "root": "~/dev/skill-packages",
+    "playbooks": "~/dev/skill-packages/playbooks"
+  },
   "agents": [
     {
       "id": "claude",

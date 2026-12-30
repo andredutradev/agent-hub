@@ -1,3 +1,4 @@
+import type { Catalog } from '../packages/types.js';
 import type { HealthIssue, Inventory, SkillCopy } from '../discovery/types.js';
 
 const DOTS = '••••';
@@ -116,6 +117,19 @@ export function maskInventory(inv: Inventory): Inventory {
       copies: s.copies.map((c) => ({ ...c, frontmatter: maskFrontmatter(c.frontmatter) })),
     })),
     mcp: inv.mcp.map((m) => (m.command === undefined ? m : { ...m, command: maskSecrets(m.command) })),
+  };
+}
+
+/** What GET /api/packages shows: the free text of skills and playbooks masked, names and ids intact. */
+export function maskCatalog(c: Catalog): Catalog {
+  return {
+    ...c,
+    skills: c.skills.map((s) => ({
+      ...s,
+      ...(s.description === undefined ? {} : { description: maskSecrets(s.description) }),
+      copy: { ...s.copy, frontmatter: maskFrontmatter(s.copy.frontmatter) },
+    })),
+    playbooks: c.playbooks.map((p) => ({ ...p, title: maskSecrets(p.title), description: maskSecrets(p.description) })),
   };
 }
 

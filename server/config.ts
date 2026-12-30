@@ -23,6 +23,8 @@ export type AgentConfig = {
 export type AgentsConfig = {
   hubDir: string;
   shared: { skills: string; instructions: string; lock: string; marketplace: string };
+  /** Library of skill packages kept out of the agents' folders. Only `playbooks` (inside `root`) is ever written. */
+  packages?: { root: string; playbooks: string };
   agents: AgentConfig[];
 };
 
@@ -55,6 +57,16 @@ export function loadAgentsConfig(home: string, file: string): AgentsConfig {
   };
   for (const [k, v] of Object.entries(shared)) requireInside(v, home, `shared.${k}`);
 
+  let packages: AgentsConfig['packages'];
+  if (raw.packages) {
+    packages = { root: x(raw.packages.root), playbooks: x(raw.packages.playbooks) };
+    requireInside(packages.root, home, 'packages.root');
+    const rel = relative(resolve(packages.root), resolve(packages.playbooks));
+    if (rel === '' || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) {
+      throw new Error(`packages.playbooks must be inside packages.root: ${packages.playbooks}`);
+    }
+  }
+
   const seen = new Set<string>();
   const agents = raw.agents.map((a): AgentConfig => {
     if (seen.has(a.id)) throw new Error(`duplicate agent id: ${a.id}`);
@@ -77,5 +89,5 @@ export function loadAgentsConfig(home: string, file: string): AgentsConfig {
     return out;
   });
 
-  return { hubDir, shared, agents };
+  return { hubDir, shared, ...(packages ? { packages } : {}), agents };
 }

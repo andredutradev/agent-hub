@@ -8,6 +8,7 @@ import { TrashStore } from './fsops/trash.js';
 import type { Runner } from './ops/codexVerify.js';
 import { Executor } from './ops/executor.js';
 import { openInVsCode, type Opener } from './ops/openEditor.js';
+import { CanvasStore } from './packages/canvas.js';
 import { EventHub, PlanStore, registerApi, toHttp } from './routes/api.js';
 import { isApi, registerGuard } from './security/guard.js';
 import { startWatcher } from './watch.js';
@@ -74,7 +75,7 @@ export async function buildApp(o: AppOptions): Promise<FastifyInstance> {
   const journal = new JournalStore(o.ctx);
   const executor = new Executor(o.ctx, { trash, journal, ...(o.verifyRunner ? { verifyRunner: o.verifyRunner } : {}) });
   const events = new EventHub();
-  registerApi(app, { ctx: o.ctx, executor, trash, journal, plans: new PlanStore(o.planTtlMs), events, opener: o.opener ?? openInVsCode });
+  registerApi(app, { ctx: o.ctx, executor, trash, journal, plans: new PlanStore(o.planTtlMs), events, opener: o.opener ?? openInVsCode, canvas: new CanvasStore(o.ctx) });
 
   const dist = o.distDir ?? DEFAULT_DIST;
   if (existsSync(dist)) {

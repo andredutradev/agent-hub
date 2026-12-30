@@ -25,7 +25,10 @@ export type OpRequest =
   | { op: 'editInstructions'; content: string; baseHash: string }
   | { op: 'togglePlugin'; agent: AgentId; pluginId: string; enabled: boolean }
   | { op: 'restoreTrash'; entryId: string }
-  | { op: 'fix'; issueId: string };
+  | { op: 'fix'; issueId: string }
+  /** `refs`: ids of library skills or of references the playbook already has. `baseHash` null creates it. */
+  | { op: 'savePlaybook'; name: string; description: string; refs: string[]; baseHash: string | null }
+  | { op: 'activatePackage'; skillId: string; target: AgentId | 'shared' };
 
 export type Plan = {
   id: string;

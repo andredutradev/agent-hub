@@ -77,6 +77,10 @@ export function describeRequest(req: OpRequest, agentNames: Record<string, strin
       return 'Restaurar da Lixeira';
     case 'fix':
       return 'Corrigir';
+    case 'savePlaybook':
+      return `Salvar o playbook ${req.name}`;
+    case 'activatePackage':
+      return req.target === 'shared' ? 'Ativar nas compartilhadas' : `Ativar no ${name(req.target)}`;
   }
 }
 

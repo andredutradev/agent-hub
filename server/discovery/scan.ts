@@ -37,7 +37,7 @@ async function isDir(p: string): Promise<boolean> {
 
 const MAX_SKILL_MD = 256 * 1024;
 
-async function readFrontmatter(dir: string | null): Promise<Frontmatter> {
+export async function readFrontmatter(dir: string | null): Promise<Frontmatter> {
   if (dir === null) return { errors: ['broken link'] };
   const file = join(dir, 'SKILL.md');
   try {

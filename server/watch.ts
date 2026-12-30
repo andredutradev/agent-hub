@@ -1,8 +1,10 @@
-import { sep } from 'node:path';
+import { basename, sep } from 'node:path';
 import { watch } from 'chokidar';
 import type { Ctx } from './ctx.js';
 
 export const DEBOUNCE_MS = 300;
+/** Never part of a skill, and noisy or huge: a repository's own data, installed modules, Finder's view settings. */
+const IGNORED = new Set(['.git', 'node_modules', '.DS_Store']);
 
 /** What the panel shows: skill roots, instruction files and the two config files. */
 export function watchedPaths(ctx: Ctx): string[] {
@@ -13,6 +15,7 @@ export function watchedPaths(ctx: Ctx): string[] {
     if (a.plugins?.kind === 'claude') out.add(a.plugins.settings);
     if (a.plugins?.kind === 'codex') out.add(a.plugins.config);
   }
+  if (ctx.config.packages) out.add(ctx.config.packages.root);
   return [...out];
 }
 
@@ -27,7 +30,7 @@ export function startWatcher(ctx: Ctx, onChange: () => void): { close(): Promise
     followSymlinks: false,
     depth: 2,
     ignoreInitial: true,
-    ignored: (p: string) => p === hub || p.startsWith(hub + sep),
+    ignored: (p: string) => p === hub || p.startsWith(hub + sep) || IGNORED.has(basename(p)),
   });
   watcher.on('all', () => {
     clearTimeout(timer);

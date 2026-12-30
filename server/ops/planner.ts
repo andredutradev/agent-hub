@@ -24,6 +24,7 @@ import {
   PlanState,
   type PlanPart,
 } from './planLinks.js';
+import { planActivatePackage, planSavePlaybook } from './planPackages.js';
 import type { OpRequest, Plan, Step } from './types.js';
 
 /** How a step uses a path: frees it, puts something there, changes a file, or depends on what is there. */
@@ -129,6 +130,10 @@ function planOne(req: OpRequest, inv: Inventory, ctx: Ctx, st: PlanState): Promi
       return planRestoreTrash(req, ctx, st);
     case 'fix':
       return planFix(req, inv, ctx);
+    case 'savePlaybook':
+      return planSavePlaybook(req, ctx, st);
+    case 'activatePackage':
+      return planActivatePackage(req, inv, ctx);
     default:
       throw new PlanError('NOT_FOUND', `operação desconhecida: ${(req as { op: unknown }).op}`);
   }

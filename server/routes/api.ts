@@ -18,9 +18,12 @@ import { resolveSkillFile } from '../ops/planFiles.js';
 import { findCopy } from '../ops/planLinks.js';
 import { planOps } from '../ops/planner.js';
 import type { OpRequest, Plan } from '../ops/types.js';
+import { CANVAS_SCHEMA, CanvasStale, type CanvasInput, type CanvasStore } from '../packages/canvas.js';
+import { buildCatalog } from '../packages/catalog.js';
+import { PLAYBOOK_FILE } from '../packages/playbook.js';
 import { securityHeaders } from '../security/guard.js';
 import { InvalidName, PolicyError } from '../security/paths.js';
-import { maskedFileView, maskHealth, maskInventory, maskSecrets } from '../security/redact.js';
+import { maskCatalog, maskedFileView, maskHealth, maskInventory, maskSecrets } from '../security/redact.js';
 
 export const MAX_READ = 1024 * 1024;
 export const HEARTBEAT_MS = 25_000;
@@ -59,6 +62,7 @@ export function toHttp(e: unknown): { status: number; body: ErrorBody } {
     const status = e.code === 'STALE' || e.code === 'UNDO_DIVERGED' ? 409 : e.code === 'BUSY' ? 423 : 422;
     return out(status, e.code, e.message, e.paths ? { paths: e.paths } : {});
   }
+  if (e instanceof CanvasStale) return out(409, 'STALE', e.message);
   if (e instanceof InvalidName) return out(400, 'INVALID_NAME', e.message.replace(/^InvalidName: /, ''));
   // parser messages may quote the file: first line only, masked
   if (e instanceof TomlInvalid) return out(422, 'TOML_INVALID', maskSecrets(firstLine(e.message)));
@@ -107,6 +111,14 @@ const OP_REQUEST = {
     obj({ op: op('togglePlugin'), agent: AGENT, pluginId: str(512), enabled: { type: 'boolean' } }),
     obj({ op: op('restoreTrash'), entryId: str(128, { pattern: '^[A-Za-z0-9-]+$' }) }),
     obj({ op: op('fix'), issueId: str(2048) }),
+    obj({
+      op: op('savePlaybook'),
+      name: str(64),
+      description: str(1024),
+      refs: { type: 'array', maxItems: 1000, items: COPY_ID },
+      baseHash: { type: ['string', 'null'], maxLength: 128 },
+    }),
+    obj({ op: op('activatePackage'), skillId: COPY_ID, target: AGENT }),
   ],
 };
 const JOURNAL_ID = str(32, { pattern: '^\\d{8}-\\d{6}-[0-9a-f]{6}$' });
@@ -168,6 +180,12 @@ function copyOr404(ctxInv: Parameters<typeof findCopy>[0], copyId: string): Skil
     if (e instanceof PlanError && e.code === 'NOT_FOUND') throw new HttpError(404, 'NOT_FOUND', e.message);
     throw e;
   }
+}
+
+/** For reading only: an installed copy, or a skill of the package library. Write operations never look in the library. */
+async function readableCopyOr404(ctx: Ctx, copyId: string): Promise<SkillCopy> {
+  const listed = (await buildCatalog(ctx)).skills.find((s) => s.id === copyId);
+  return listed ? listed.copy : copyOr404(await buildInventory(ctx), copyId);
 }
 
 /** A file of a skill copy: same path rules as editFile; settings.json / config.toml are shown masked (`masked`). */
@@ -259,10 +277,17 @@ export class EventHub {
 
 // ---------- routes ----------
 
-export type ApiDeps = { ctx: Ctx; executor: Executor; trash: TrashStore; journal: JournalStore; plans: PlanStore; events: EventHub; opener: Opener };
+export type ApiDeps = { ctx: Ctx; executor: Executor; trash: TrashStore; journal: JournalStore; plans: PlanStore; events: EventHub; opener: Opener; canvas: CanvasStore };
 
 export function registerApi(app: FastifyInstance, d: ApiDeps): void {
   const { ctx } = d;
+
+  const openEditor = async (paths: string[]) => {
+    await d.opener(paths).catch(() => {
+      throw new HttpError(422, 'EDITOR_FAILED', 'não foi possível abrir o VS Code; confira se ele está instalado');
+    });
+    return { opened: true };
+  };
 
   app.get('/api/ping', async () => ({ app: 'agent-hub' }));
 
@@ -271,13 +296,13 @@ export function registerApi(app: FastifyInstance, d: ApiDeps): void {
   app.get('/api/health', async () => maskHealth(await findHealthIssues(await buildInventory(ctx), ctx)));
 
   app.get<{ Params: { copyId: string } }>('/api/skills/:copyId/files', { schema: { params: COPY_PARAMS } }, async (req) =>
-    listSkillFiles(copyOr404(await buildInventory(ctx), req.params.copyId)),
+    listSkillFiles(await readableCopyOr404(ctx, req.params.copyId)),
   );
 
   app.get<{ Params: { copyId: string }; Querystring: { rel: string } }>(
     '/api/skills/:copyId/file',
     { schema: { params: COPY_PARAMS, querystring: obj({ rel: str(1024) }) } },
-    async (req) => readSkillFile(copyOr404(await buildInventory(ctx), req.params.copyId), req.query.rel),
+    async (req) => readSkillFile(await readableCopyOr404(ctx, req.params.copyId), req.query.rel),
   );
 
   // the page names a copy, never a path: only what the inventory lists can be opened
@@ -285,14 +310,29 @@ export function registerApi(app: FastifyInstance, d: ApiDeps): void {
     '/api/skills/:copyId/open-editor',
     { schema: { params: COPY_PARAMS, body: { type: 'object', additionalProperties: false, maxProperties: 0 } } },
     async (req) => {
-      const paths = await editorPaths(copyOr404(await buildInventory(ctx), req.params.copyId));
+      const paths = await editorPaths(await readableCopyOr404(ctx, req.params.copyId));
       if (paths === null) throw new HttpError(404, 'NOT_FOUND', 'a pasta desta skill não existe mais');
-      await d.opener(paths).catch(() => {
-        throw new HttpError(422, 'EDITOR_FAILED', 'não foi possível abrir o VS Code; confira se ele está instalado');
-      });
-      return { opened: true };
+      return openEditor(paths);
     },
   );
+
+  app.get('/api/packages', async () => maskCatalog(await buildCatalog(ctx)));
+
+  app.post<{ Params: { name: string } }>(
+    '/api/packages/playbooks/:name/open-editor',
+    { schema: { params: obj({ name: str(255) }), body: { type: 'object', additionalProperties: false, maxProperties: 0 } } },
+    async (req) => {
+      const found = (await buildCatalog(ctx)).playbooks.find((p) => p.name === req.params.name);
+      if (!found) throw new HttpError(404, 'NOT_FOUND', 'este playbook não existe mais');
+      const dir = join(ctx.config.packages!.playbooks, found.name);
+      return openEditor(found.hash === null ? [dir] : [dir, join(dir, PLAYBOOK_FILE)]);
+    },
+  );
+
+  app.get('/api/canvas', async () => d.canvas.load());
+
+  // the panel's own state (positions, drafts): saved as it changes, no preview or history
+  app.post<{ Body: CanvasInput }>('/api/canvas', { schema: { body: CANVAS_SCHEMA } }, async (req) => ({ rev: await d.canvas.save(req.body) }));
 
   app.get<{ Querystring: { a: string; b: string; rel: string } }>(
     '/api/diff',
