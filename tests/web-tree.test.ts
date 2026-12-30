@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentInfo, CellState, Skill, SkillCopy } from '../server/discovery/types.js';
-import { buildTree, copyState, usedBy } from '../web/src/screens/tree-data.js';
+import type { PackageSkill } from '../web/src/types.js';
+import { buildTree, copyState, packageTree, usedBy } from '../web/src/screens/tree-data.js';
 import { STATE_GROUPS, STATE_META, STATE_ORDER } from '../web/src/states.js';
 
 const SHARED = '/h/.agents/skills';
@@ -62,4 +63,20 @@ it('the guide explains every state once, in a group that exists', () => {
     expect(groups).toContain(STATE_META[s].group);
     expect(STATE_META[s].detail.length).toBeGreaterThan(STATE_META[s].hint.length);
   }
+});
+
+describe('packages in the tree', () => {
+  const lib = (id: string, pkg: string | null, playbook?: string): PackageSkill => ({
+    id, name: id, package: pkg, ...(playbook === undefined ? {} : { playbook }),
+    copy: copy(id, 'packages', `/h/dev/skill-packages/${pkg ?? `playbooks/${playbook}`}/skills`, id),
+  });
+  it('one folder per package, then the playbooks that keep skills of their own', () => {
+    const t = packageTree([lib('b', 'dev/ecc'), lib('x', null, 'vendas'), lib('a', 'design/taste'), lib('c', 'dev/ecc')]);
+    expect(t.map((f) => [f.name, f.skills.map((s) => s.id)])).toEqual([
+      ['design/taste', ['a']],
+      ['dev/ecc', ['b', 'c']],
+      ['playbooks/vendas', ['x']],
+    ]);
+    expect(packageTree([])).toEqual([]);
+  });
 });

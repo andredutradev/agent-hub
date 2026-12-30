@@ -21,17 +21,19 @@ import { StateBadge } from '../components/StateBadge';
 import { StateGuide } from '../components/StateGuide';
 import { EmptyState, ErrorState, ScreenHeader, plural } from '../components/ui';
 import { STATE_META, STATE_ORDER } from '../states';
-import type { AgentInfo, CellState, Inventory, OpRequest, Skill } from '../types';
+import type { AgentInfo, Catalog, CellState, Inventory, OpRequest, PackageSkill, Skill } from '../types';
 import { mayLeave } from '../nav';
 import { useApi } from '../useApi';
 import {
   EMPTY_FILTER,
+  ORIGIN_FILTERS,
   ORIGIN_META,
   ORIGIN_ORDER,
   batchRequests,
   cellAction,
   cellsOf,
   concernsAgents,
+  filterPackages,
   filterSkills,
   groupByOrigin,
   hasSharedCopy,
@@ -43,13 +45,18 @@ import {
   type BatchKind,
   type MatrixFilter,
   type Origin,
+  type OriginFilter,
   type SkillsView,
 } from './matrix-data';
 import { NewSkillDialog } from './NewSkillDialog';
+import { PackageRows } from './PackageRows';
+import { LibraryDrawer } from './packages/LibraryDrawer';
 import { SkillDrawer, loadSelectedSkill, saveSelectedSkill } from './SkillDetail';
 import { SkillTree } from './SkillTree';
 
 const loadInventory = () => get<Inventory>('/api/inventory');
+const loadPackages = () => get<Catalog>('/api/packages');
+const NONE: PackageSkill[] = [];
 const listOr = new Intl.ListFormat('pt-BR', { type: 'disjunction' });
 const timeFmt = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
@@ -90,6 +97,9 @@ export function Matrix() {
 
 function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
   const preview = usePreview();
+  const library = useApi(loadPackages);
+  const packages = library.data?.skills ?? NONE;
+  const [openPackage, setOpenPackage] = useState<string | null>(null);
   const [openSkill, setOpenSkill] = useState<string | null>(loadSelectedSkill);
   const [creating, setCreating] = useState(false);
   const selectSkill = useCallback((name: string | null) => {
@@ -104,10 +114,20 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
       if (cur === name) return;
       // switching skills drops unsaved edits of the open one: ask first
       if (cur !== null && !mayLeave()) return;
+      setOpenPackage(null);
       selectSkill(name);
     },
     [selectSkill],
   );
+  const openLibrary = useCallback(
+    (id: string) => {
+      if (openRef.current !== null && !mayLeave()) return;
+      selectSkill(null);
+      setOpenPackage(id);
+    },
+    [selectSkill],
+  );
+  const packageDetail = packages.find((s) => s.id === openPackage);
   const [filter, setFilter] = useState<MatrixFilter>(() => loadFilter(inv.agents.map((a) => a.id)));
   useEffect(() => saveFilter(filter), [filter]);
   const [view, setView] = useState<SkillsView>(loadView);
@@ -117,14 +137,15 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
   };
   const place = usePopover<{ skill: string; agent: string }>();
   const query = useDeferredValue(filter.query);
-  const [openGroups, setOpenGroups] = useState<Record<Origin, boolean>>({ shared: true, own: true, external: true, plugin: false });
+  const [openGroups, setOpenGroups] = useState<Record<OriginFilter, boolean>>({ shared: true, own: true, external: true, plugin: false, packages: false });
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
 
   const agents = useMemo(() => (filter.agents.length ? inv.agents.filter((a) => filter.agents.includes(a.id)) : inv.agents), [inv.agents, filter.agents]);
   const effective = useMemo(() => ({ ...filter, query }), [filter, query]);
   const rows = useMemo(() => filterSkills(inv.skills, effective), [inv.skills, effective]);
+  const packageRows = useMemo(() => filterPackages(packages, effective), [packages, effective]);
   const groups = useMemo(() => groupByOrigin(rows), [rows]);
-  const counts = useMemo(() => countFacets(inv.skills, filter.agents), [inv.skills, filter.agents]);
+  const counts = useMemo(() => countFacets(inv.skills, packages, filter.agents), [inv.skills, packages, filter.agents]);
   const filtered = filter.query.trim() !== '' || filter.agents.length > 0 || filter.states.length > 0 || filter.origins.length > 0;
 
   // a skill that disappeared from disk leaves the selection
@@ -186,12 +207,13 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
         subtitle={
           <>
             {plural(inv.skills.length, 'skill', 'skills')} em {plural(inv.agents.length, 'agente', 'agentes')}
+            {packages.length > 0 && `, mais ${packages.length} nos pacotes`}
             {filtered && (
               <>
                 <span className="mx-1.5 text-fg-3" aria-hidden>
                   ·
                 </span>
-                <span aria-live="polite">{plural(rows.length, 'aparece com estes filtros', 'aparecem com estes filtros')}</span>
+                <span aria-live="polite">{plural(rows.length + packageRows.length, 'aparece com estes filtros', 'aparecem com estes filtros')}</span>
               </>
             )}
           </>
@@ -214,7 +236,17 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
       {/* relative: the sr-only labels in cells (absolute) stay inside the scrolling panel instead of widening the page */}
       <div className="matrix-panel panel relative mt-3 overflow-x-auto xl:overflow-x-visible">
         {view === 'tree' ? (
-          <SkillTree inv={inv} skills={rows} chosen={filter.agents} searching={query.trim() !== ''} openSkill={openSkill} onOpen={openDetail} />
+          <SkillTree
+            inv={inv}
+            skills={rows}
+            packages={packageRows}
+            chosen={filter.agents}
+            searching={query.trim() !== ''}
+            openSkill={openSkill}
+            openPackage={openPackage}
+            onOpen={openDetail}
+            onOpenPackage={openLibrary}
+          />
         ) : (
         <table
           className="matrix table-fixed border-separate border-spacing-0 text-sm"
@@ -305,9 +337,31 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
               </tbody>
             );
           })}
+          {packageRows.length > 0 && (
+            <PackageRows
+              inv={inv}
+              skills={packageRows}
+              agents={agents}
+              open={openGroups.packages || query.trim() !== ''}
+              locked={query.trim() !== ''}
+              current={openPackage}
+              onToggle={() => setOpenGroups((o) => ({ ...o, packages: !o.packages }))}
+              onCell={onCell}
+              onOpen={openLibrary}
+            />
+          )}
         </table>
         )}
-        {rows.length === 0 && (
+        {library.error && !library.data && (
+          <p className="flex flex-wrap items-center gap-2 border-t border-line px-3 py-2 text-xs text-fg-2" role="status">
+            <TriangleAlert size={13} className="text-warn" aria-hidden />
+            Não consegui ler a pasta de pacotes, então ela não aparece aqui.
+            <button type="button" className="btn btn-ghost" onClick={library.reload}>
+              Tentar de novo
+            </button>
+          </p>
+        )}
+        {rows.length + packageRows.length === 0 && (
           <EmptyState
             icon={filtered ? SearchX : Sparkles}
             title={filtered ? 'Nenhuma skill com estes filtros' : 'Nenhuma skill encontrada'}
@@ -331,6 +385,7 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
         <CellPopover inv={inv} skill={placeSkill} agent={placeAgent} anchor={place.open.anchor} onClose={place.close} onDetail={openDetail} />
       )}
       {openSkill !== null && <SkillDrawer inv={inv} name={openSkill} onClose={() => selectSkill(null)} onSelect={selectSkill} />}
+      {packageDetail && <LibraryDrawer key={packageDetail.id} inv={inv} skill={packageDetail} onClose={() => setOpenPackage(null)} />}
       {creating && <NewSkillDialog agents={inv.agents} onClose={() => setCreating(false)} onCreated={selectSkill} />}
     </>
   );
@@ -338,12 +393,12 @@ function MatrixBody({ inv, actions }: { inv: Inventory; actions: ReactNode }) {
 
 // ---------- toolbar ----------
 
-type Facets = { states: Record<CellState, number>; origins: Record<Origin, number> };
+type Facets = { states: Record<CellState, number>; origins: Record<OriginFilter, number> };
 
 /** How many skills each filter chip would match (states counted in the chosen agents, or in any agent). */
-function countFacets(skills: Skill[], agents: string[]): Facets {
+function countFacets(skills: Skill[], packages: PackageSkill[], agents: string[]): Facets {
   const states = Object.fromEntries(STATE_ORDER.map((s) => [s, 0])) as Record<CellState, number>;
-  const origins = Object.fromEntries(ORIGIN_ORDER.map((o) => [o, 0])) as Record<Origin, number>;
+  const origins = { ...Object.fromEntries(ORIGIN_ORDER.map((o) => [o, 0])), packages: packages.length } as Record<OriginFilter, number>;
   for (const s of skills) {
     if (concernsAgents(s, agents)) origins[skillOrigin(s)] += 1;
     const seen = new Set<CellState>();
@@ -442,7 +497,7 @@ function Toolbar({
           ))}
         </ChipGroup>
         <ChipGroup label="Origem">
-          {ORIGIN_ORDER.filter((o) => counts.origins[o] > 0).map((o) => (
+          {ORIGIN_FILTERS.filter((o) => counts.origins[o] > 0 || filter.origins.includes(o)).map((o) => (
             <Chip key={o} pressed={filter.origins.includes(o)} onClick={() => setFilter((f) => ({ ...f, origins: toggleIn(f.origins, o) }))}>
               <span className="inline-flex h-5.5 items-center gap-1 px-1.5 text-xs font-medium text-fg-2">
                 {ORIGIN_META[o].label}

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentInfo, Cell, CellState, Skill, SkillCopy } from '../server/discovery/types.js';
 import {
+  EMPTY_FILTER,
   batchRequests,
   cellAction,
+  filterPackages,
   filterSkills,
   groupByOrigin,
   hasSharedCopy,
@@ -259,5 +261,27 @@ describe('batchRequests', () => {
       { op: 'remove', copyId: 'c00000000002' },
     ]);
     expect(r.skipped).toEqual(['superpowers:brainstorming']);
+  });
+});
+
+describe('packages on the Skills screen', () => {
+  const lib = (name: string, pkg: string, description?: string) => ({ id: name, name, package: pkg, ...(description ? { description } : {}) }) as unknown as import('../web/src/types').PackageSkill;
+  const libs = [lib('unslop', 'design/unslop', 'Tira a cara de IA'), lib('tdd', 'dev/ecc', 'Testes primeiro')];
+  const names = (f: Partial<typeof EMPTY_FILTER>) => filterPackages(libs, { ...EMPTY_FILTER, ...f }).map((s) => s.name);
+  it('search looks at name, description and package', () => {
+    expect(names({})).toEqual(['unslop', 'tdd']);
+    expect(names({ query: 'cara ia' })).toEqual(['unslop']);
+    expect(names({ query: 'ecc' })).toEqual(['tdd']);
+  });
+  it('is an origin of its own; states are about the agent folders, so they leave packages out', () => {
+    expect(names({ origins: ['packages'] })).toHaveLength(2);
+    expect(names({ origins: ['shared'] })).toEqual([]);
+    expect(names({ states: ['off'] })).toEqual([]);
+    expect(filterSkills(all, { ...EMPTY_FILTER, origins: ['packages'] })).toEqual([]);
+  });
+  it('the origin is remembered with the filter', () => {
+    const store = new Map<string, string>();
+    saveFilter({ ...EMPTY_FILTER, origins: ['packages'] }, { setItem: (k, v) => void store.set(k, v) });
+    expect(loadFilter([], { getItem: (k) => store.get(k) ?? null }).origins).toEqual(['packages']);
   });
 });

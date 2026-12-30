@@ -94,6 +94,41 @@ function Uses({ skill, inv }: { skill: PackageSkill; inv: Inventory }) {
   );
 }
 
+const Description = ({ skill }: { skill: PackageSkill }) =>
+  skill.description ? <p className="border-b border-line px-4 py-4 text-pretty text-fg [overflow-wrap:anywhere]">{skill.description}</p> : null;
+
+/** Who uses it, where it is, and its text. */
+function SkillBody({ skill, inv }: { skill: PackageSkill; inv: Inventory | undefined }) {
+  const note = editNote(skill.copy);
+  return (
+    <>
+      {inv && (
+        <Section title="Quem usa">
+          <Uses skill={skill} inv={inv} />
+        </Section>
+      )}
+      <Section title="Onde fica">
+        <p className="font-mono text-xs select-all [overflow-wrap:anywhere]">{inv ? tildePath(skill.copy.path, inv.home) : skill.copy.path}</p>
+        {note && <p className="mt-2 text-xs text-pretty text-fg-2">{note}</p>}
+        <div className="mt-3">
+          <CopyPathButton path={skill.copy.path} />
+        </div>
+      </Section>
+      <Section title="SKILL.md">
+        <ReadTab key={skill.id} copy={skill.copy} />
+      </Section>
+    </>
+  );
+}
+
+/** Everything about a library skill, outside the canvas. */
+export const SkillSections = ({ skill, inv }: { skill: PackageSkill; inv: Inventory }) => (
+  <>
+    <Description skill={skill} />
+    <SkillBody skill={skill} inv={inv} />
+  </>
+);
+
 export function SkillPanel({
   refName,
   skill,
@@ -116,7 +151,6 @@ export function SkillPanel({
   onHide: () => void;
   onClose: () => void;
 }) {
-  const note = skill && editNote(skill.copy);
   return (
     <SidePanel
       title={skill?.name ?? refName}
@@ -133,7 +167,7 @@ export function SkillPanel({
       }
     >
       {skill ? (
-        skill.description && <p className="border-b border-line px-4 py-4 text-pretty text-fg [overflow-wrap:anywhere]">{skill.description}</p>
+        <Description skill={skill} />
       ) : (
         <p className="border-b border-line px-4 py-4 text-pretty text-fg-2">
           Esta skill saiu da pasta de pacotes. A referência continua no playbook, e volta a funcionar se a skill voltar para o mesmo lugar.
@@ -154,25 +188,7 @@ export function SkillPanel({
           </ul>
         </Section>
       )}
-      {skill && inv && (
-        <Section title="Quem usa">
-          <Uses skill={skill} inv={inv} />
-        </Section>
-      )}
-      {skill && (
-        <>
-          <Section title="Onde fica">
-            <p className="font-mono text-xs select-all [overflow-wrap:anywhere]">{inv ? tildePath(skill.copy.path, inv.home) : skill.copy.path}</p>
-            {note && <p className="mt-2 text-xs text-pretty text-fg-2">{note}</p>}
-            <div className="mt-3">
-              <CopyPathButton path={skill.copy.path} />
-            </div>
-          </Section>
-          <Section title="SKILL.md">
-            <ReadTab key={skill.id} copy={skill.copy} />
-          </Section>
-        </>
-      )}
+      {skill && <SkillBody skill={skill} inv={inv} />}
     </SidePanel>
   );
 }

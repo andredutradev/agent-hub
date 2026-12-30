@@ -1,5 +1,5 @@
 /** Pure logic of the tree view: who owns each folder on disk, the skills inside it and which agents use them. */
-import type { AgentId, AgentInfo, CellState, Skill, SkillCopy } from '../types';
+import type { AgentId, AgentInfo, CellState, PackageSkill, Skill, SkillCopy } from '../types';
 import { normPath } from './matrix-data';
 
 export type TreeSkill = { skill: Skill; copy: SkillCopy; label: string; state: CellState; usedBy: AgentId[] };
@@ -53,4 +53,18 @@ export function buildTree(skills: Skill[], agents: AgentInfo[], chosen: AgentId[
     if (own.length === 0) return [];
     return [{ owner, count: own.reduce((n, f) => n + f.skills.length, 0), folders: own.map(({ owner: _, ...f }) => f) }];
   });
+}
+
+export type PackageFolder = { name: string; skills: PackageSkill[] };
+
+/** Library skills by package, then those a playbook folder keeps for itself. */
+export function packageTree(skills: PackageSkill[]): PackageFolder[] {
+  const by = new Map<string, PackageFolder & { own: boolean }>();
+  for (const s of skills) {
+    const name = s.package ?? `playbooks/${s.playbook}`;
+    let f = by.get(name);
+    if (!f) by.set(name, (f = { name, own: s.package === null, skills: [] }));
+    f.skills.push(s);
+  }
+  return [...by.values()].sort((a, b) => Number(a.own) - Number(b.own) || a.name.localeCompare(b.name)).map(({ own: _, ...f }) => f);
 }

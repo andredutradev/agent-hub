@@ -272,3 +272,37 @@ test('aba de trabalho: arrasta skills para uma pasta, salva, vê na biblioteca e
   await page.getByRole('tab', { name: /Aba 1/ }).click();
   await expect(folder).toContainText('Não está mais no disco');
 });
+
+test('tela Skills: pacotes na tabela e na árvore, ativar e desativar com desfazer', async ({ page }) => {
+  await page.goto(`${base}#${token}`);
+  await page.getByRole('button', { name: 'Skills', exact: true }).click();
+  const table = page.getByRole('table', { name: 'Skills por agente' });
+  const group = table.getByRole('button', { name: /^Pacotes/ });
+  await expect(group).toHaveAttribute('aria-expanded', 'false');
+  await group.click();
+
+  const sw = (verb: string) => table.getByRole('switch', { name: `${verb} explain, de dev/understand, no Claude Code` });
+  await sw('Ativar').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirmar', exact: true }).click();
+  await expect(sw('Desativar')).toBeVisible();
+  await sw('Desativar').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirmar', exact: true }).click();
+  await expect(sw('Ativar')).toBeVisible();
+
+  await table.getByRole('button', { name: 'Abrir o detalhe de explain, de dev/understand' }).click();
+  const drawer = page.getByRole('complementary', { name: 'Detalhe da skill explain' });
+  await expect(drawer.getByText('Skill de dev/understand')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
+
+  // só os pacotes, em árvore
+  await page.getByRole('group', { name: 'Origem' }).getByRole('button', { name: /^Pacotes/ }).click();
+  await page.getByRole('group', { name: 'Visualização' }).getByRole('button', { name: 'Árvore' }).click();
+  const tree = page.getByRole('list', { name: 'Skills por pasta' });
+  await expect(tree.getByRole('button', { expanded: false })).toHaveCount(1);
+  await tree.getByRole('button', { name: /^Pacotes/ }).click();
+  await tree.getByRole('button', { name: /dev\/understand/ }).click();
+  await expect(tree.getByRole('button', { name: 'explain', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Limpar filtros' }).first().click();
+  await page.getByRole('group', { name: 'Visualização' }).getByRole('button', { name: 'Tabela' }).click();
+});

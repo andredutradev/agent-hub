@@ -5,8 +5,9 @@ import { OpenEditorButton } from '../components/SkillPlace';
 import { StateBadge } from '../components/StateBadge';
 import { plural } from '../components/ui';
 import { tildePath } from '../preview';
-import type { AgentId, AgentInfo, Inventory, Skill } from '../types';
-import { buildTree, type TreeFolder, type TreeSkill } from './tree-data';
+import type { AgentId, AgentInfo, Inventory, PackageSkill, Skill } from '../types';
+import { PackageBranch } from './PackageRows';
+import { buildTree, packageTree, type TreeFolder, type TreeSkill } from './tree-data';
 
 const folderKey = (owner: string, f: TreeFolder) => `${owner}\n${f.path}`;
 
@@ -17,28 +18,41 @@ const folderKey = (owner: string, f: TreeFolder) => `${owner}\n${f.path}`;
 export function SkillTree({
   inv,
   skills,
+  packages,
   chosen,
   searching,
   openSkill,
+  openPackage,
   onOpen,
+  onOpenPackage,
 }: {
   inv: Inventory;
   skills: Skill[];
+  packages: PackageSkill[];
   chosen: AgentId[];
   searching: boolean;
   openSkill: string | null;
+  openPackage: string | null;
   onOpen: (name: string) => void;
+  onOpenPackage: (id: string) => void;
 }) {
   const owners = useMemo(() => buildTree(skills, inv.agents, chosen), [skills, inv.agents, chosen]);
   // plugin folders start closed: there are many and they are read-only
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const isOpen = (key: string, f?: TreeFolder) => searching || (toggled[key] ?? f?.plugin === undefined);
+  const isOpenPackage = (key: string) => searching || (toggled[key] ?? false);
   const setAll = (open: boolean) =>
-    setToggled(Object.fromEntries(owners.flatMap((o) => [[o.owner, true], ...o.folders.map((f) => [folderKey(o.owner, f), open])])));
+    setToggled(
+      Object.fromEntries([
+        ...owners.flatMap((o) => [[o.owner, true], ...o.folders.map((f) => [folderKey(o.owner, f), open])]),
+        ['packages', open],
+        ...packageTree(packages).map((f) => [`packages\n${f.name}`, open]),
+      ]),
+    );
 
   return (
     <div>
-      {!searching && owners.length > 0 && (
+      {!searching && owners.length + packages.length > 0 && (
         <div className="flex justify-end gap-1 border-b border-line px-2 py-1.5">
           <button type="button" className="btn btn-ghost" onClick={() => setAll(true)}>
             <ChevronsUpDown size={13} aria-hidden />
@@ -101,6 +115,7 @@ export function SkillTree({
             </li>
           );
         })}
+        <PackageBranch inv={inv} skills={packages} isOpen={isOpenPackage} locked={searching} current={openPackage} onToggle={(k) => setToggled((t) => ({ ...t, [k]: !isOpenPackage(k) }))} onOpen={onOpenPackage} />
       </ul>
     </div>
   );

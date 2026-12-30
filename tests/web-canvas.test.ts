@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { Board, CanvasTab, Catalog, DraftFolder, PackageSkill, PlaybookRef } from '../web/src/types';
+import type { Board, CanvasTab, Catalog, Cell, DraftFolder, Inventory, PackageSkill, PlaybookRef, SkillCopy } from '../web/src/types';
 import {
+  activeSkills,
   areaRect,
   arrangeTab,
   cluster,
@@ -19,6 +20,7 @@ import {
   slug,
   syncDrafts,
   tabModel,
+  usesOf,
   type BoardModel,
 } from '../web/src/screens/packages/canvas-data';
 
@@ -205,5 +207,37 @@ describe('geometry', () => {
   it('makes folder names', () => {
     expect(slug('  Página de Vendas! ')).toBe('pagina-de-vendas-');
     expect(slug('Ação 2')).toBe('acao-2');
+  });
+});
+
+describe('who uses a library skill', () => {
+  const agent = (id: string, writable = true) => ({ id, name: id, color: '#000000', writable, present: true });
+  const link = (id: string, owner: string): SkillCopy => ({
+    id, name: 'unslop', path: `/h/${owner}/unslop`, isLink: true, realPath: '/lib/design/unslop/Unslop',
+    root: { owner, mode: 'write', path: `/h/${owner}` }, frontmatter: { errors: [] }, hash: null, external: true,
+  });
+  const cell = (states: Cell['states'], ...copyIds: string[]): Cell => ({ states, copyIds, writable: true });
+  const inv = (copies: SkillCopy[], cells: Record<string, Cell>) =>
+    ({ home: '/h', agents: [agent('claude'), agent('codex'), agent('cursor', false)], skills: [{ name: 'unslop', copies, lockTracked: false, cells }] }) as unknown as Inventory;
+  const unslop = skill('unslop', 'design/unslop');
+  const cat = catalog();
+  const uses = (i: Inventory) => Object.fromEntries(usesOf(unslop, i).map((u) => [u.target, [u.state, u.off?.op ?? null]]));
+
+  it('nobody: every writable target can turn it on', () => {
+    const i = inv([], {});
+    expect(uses(i)).toEqual({ shared: ['off', null], claude: ['off', null], codex: ['off', null] });
+    expect(activeSkills(cat, i).size).toBe(0);
+  });
+  it('own link: removing it turns the skill off (paths compared as macOS does)', () => {
+    const i = inv([link('c', 'claude')], { claude: cell(['external'], 'c'), codex: cell(['off']) });
+    expect(uses(i)).toEqual({ shared: ['off', null], claude: ['on', 'remove'], codex: ['off', null] });
+    expect([...activeSkills(cat, i)]).toEqual(['unslop']);
+  });
+  it('through the shared folder: only Codex can turn it off alone', () => {
+    const i = inv([link('s', 'shared')], { claude: cell(['off']), codex: cell(['external'], 's') });
+    expect(uses(i)).toEqual({ shared: ['on', 'remove'], claude: ['off', null], codex: ['shared', 'deactivate'] });
+    const off = inv([link('s', 'shared')], { codex: cell(['external', 'disabled'], 's') });
+    expect(uses(off).codex).toEqual(['disabled', null]);
+    expect(activeSkills(cat, off).size).toBe(0);
   });
 });

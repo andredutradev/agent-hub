@@ -4,7 +4,7 @@
  *
  * Positions are the CENTER of each object. Node ids: `pkg:<id>`, `pb:<name>`, `folder:<draft id>`, `skill:<id>`.
  */
-import type { AgentId, Board, CanvasState, CanvasTab, Catalog, DraftFolder, Inventory, OpRequest, PackageSkill, PlaybookInfo, Point } from '../../types';
+import type { AgentId, Board, CanvasState, CanvasTab, Catalog, DraftFolder, Inventory, OpRequest, PackageSkill, PlaybookInfo, Point, Skill, SkillCopy } from '../../types';
 import { normPath } from '../matrix-data';
 
 export type SkillRef = { id: string; name: string };
@@ -467,11 +467,30 @@ export function areaRect(members: { kind: NodeKind; pos: Point }[]): Rect {
 
 // ---------- agents using a library skill ----------
 
+type Link = { copy: SkillCopy; owner: Skill };
+const linkIndex = new WeakMap<Inventory, Map<string, Link[]>>();
+/** Every copy the agents have, by the folder it resolves to. Built once per inventory: a list asks for hundreds. */
+function linksOf(inv: Inventory): Map<string, Link[]> {
+  let m = linkIndex.get(inv);
+  if (!m) {
+    m = new Map();
+    for (const owner of inv.skills) {
+      for (const copy of owner.copies) {
+        if (copy.realPath === null) continue;
+        const key = normPath(copy.realPath);
+        m.set(key, [...(m.get(key) ?? []), { copy, owner }]);
+      }
+    }
+    linkIndex.set(inv, m);
+  }
+  return m;
+}
+
 /** One place a skill can be turned on. `off` is the request that turns it off there; null: not from here. */
 export type Use = { target: AgentId | 'shared'; state: 'off' | 'on' | 'shared' | 'disabled'; off: OpRequest | null };
 
 export function usesOf(skill: PackageSkill, inv: Inventory): Use[] {
-  const links = inv.skills.flatMap((s) => s.copies.filter((c) => c.realPath !== null && normPath(c.realPath) === normPath(skill.copy.path)).map((copy) => ({ copy, owner: s })));
+  const links = linksOf(inv).get(normPath(skill.copy.path)) ?? [];
   const shared = links.find((l) => l.copy.root.owner === 'shared');
   const out: Use[] = [{ target: 'shared', state: shared ? 'on' : 'off', off: shared ? { op: 'remove', copyId: shared.copy.id } : null }];
   for (const a of inv.agents) {

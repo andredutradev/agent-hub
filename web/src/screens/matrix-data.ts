@@ -4,15 +4,19 @@
  */
 import { resolvePosix } from '../preview';
 import { STATE_ORDER } from '../states';
-import type { AgentId, AgentInfo, Cell, CellState, OpRequest, Skill, SkillCopy } from '../types';
+import type { AgentId, AgentInfo, Cell, CellState, OpRequest, PackageSkill, Skill, SkillCopy } from '../types';
 
 export type Origin = 'shared' | 'own' | 'external' | 'plugin';
 export const ORIGIN_ORDER: Origin[] = ['shared', 'own', 'external', 'plugin'];
-export const ORIGIN_META: Record<Origin, { label: string; group: string }> = {
+/** What the origin filter offers: the agent folders' origins, and the library of packages kept outside them. */
+export type OriginFilter = Origin | 'packages';
+export const ORIGIN_FILTERS: OriginFilter[] = [...ORIGIN_ORDER, 'packages'];
+export const ORIGIN_META: Record<OriginFilter, { label: string; group: string }> = {
   shared: { label: 'Compartilhada', group: 'Compartilhadas' },
   own: { label: 'Própria', group: 'Próprias' },
   external: { label: 'Externa', group: 'Externas' },
   plugin: { label: 'De plugin', group: 'De plugins' },
+  packages: { label: 'Pacotes', group: 'Pacotes' },
 };
 
 export type CellAction = 'activate' | 'deactivate';
@@ -67,7 +71,7 @@ export function saveView(v: SkillsView, storage?: Pick<Storage, 'setItem'>): voi
 }
 
 /** `agents` empty means every agent. */
-export type MatrixFilter = { query: string; agents: AgentId[]; states: CellState[]; origins: Origin[] };
+export type MatrixFilter = { query: string; agents: AgentId[]; states: CellState[]; origins: OriginFilter[] };
 export const EMPTY_FILTER: MatrixFilter = { query: '', agents: [], states: [], origins: [] };
 
 const FILTER_KEY = 'agent-hub.skills-filter';
@@ -82,7 +86,7 @@ export function loadFilter(agentIds: readonly AgentId[], storage?: Pick<Storage,
       query: '',
       agents: known(v?.agents, agentIds),
       states: known(v?.states, STATE_ORDER),
-      origins: known(v?.origins, ORIGIN_ORDER),
+      origins: known(v?.origins, ORIGIN_FILTERS),
     };
   } catch {
     return EMPTY_FILTER;
@@ -143,6 +147,21 @@ export function filterSkills(skills: Skill[], f: MatrixFilter): Skill[] {
       if (!terms.every((t) => h.includes(t))) return false;
     }
     return true;
+  });
+}
+
+/**
+ * Library skills for the same filter. A state filter leaves them out: states describe the agents' folders, and a
+ * package skill in use already shows there as "Externa".
+ */
+export function filterPackages(skills: PackageSkill[], f: MatrixFilter): PackageSkill[] {
+  if (f.states.length || (f.origins.length && !f.origins.includes('packages'))) return [];
+  const q = fold(f.query);
+  if (!q) return skills;
+  const terms = q.split(' ');
+  return skills.filter((s) => {
+    const h = fold([s.name, s.description ?? '', s.package ?? s.playbook ?? ''].join(' \n '));
+    return terms.every((t) => h.includes(t));
   });
 }
 

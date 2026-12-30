@@ -76,8 +76,8 @@ export function saveSelectedSkill(name: string | null): void {
  * The detail of one skill: a panel on the right over the matrix on wide screens, the whole screen on narrow
  * ones. Esc closes it (unless a dialog is open); unsaved edits are confirmed first.
  */
-export function SkillDrawer({ inv, name, onClose, onSelect }: { inv: Inventory; name: string; onClose: () => void; onSelect: (name: string) => void }) {
-  const skill = inv.skills.find((s) => s.name === name);
+/** The panel over the right side: focus goes in and comes back, Esc and the backdrop close it. */
+export function DrawerShell({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
   const panel = useRef<HTMLElement>(null);
   const opener = useRef<Element | null>(null);
 
@@ -110,33 +110,45 @@ export function SkillDrawer({ inv, name, onClose, onSelect }: { inv: Inventory; 
       <aside
         ref={panel}
         className="drawer fixed inset-0 z-40 flex flex-col bg-surface lg:left-auto lg:w-[min(46rem,calc(100vw-20rem))] lg:border-l lg:border-line-strong lg:shadow-pop"
-        aria-label={`Detalhe da skill ${name}`}
+        aria-label={label}
       >
-        {skill ? (
-          <Detail key={skill.name} inv={inv} skill={skill} onClose={close} onSelect={onSelect} />
-        ) : (
-          <>
-            <DrawerTop title={name} onClose={close} />
-            <EmptyState
-              icon={FileX}
-              title="Esta skill não existe mais"
-              action={
-                <button type="button" className="btn btn-outline" onClick={close}>
-                  Fechar
-                </button>
-              }
-            >
-              Ela foi removida ou renomeada. Escolha outra na lista.
-            </EmptyState>
-          </>
-        )}
+        {children}
       </aside>
     </>,
     document.body,
   );
 }
 
-function DrawerTop({ title, onClose, children }: { title: string; onClose: () => void; children?: ReactNode }) {
+export function SkillDrawer({ inv, name, onClose, onSelect }: { inv: Inventory; name: string; onClose: () => void; onSelect: (name: string) => void }) {
+  const skill = inv.skills.find((s) => s.name === name);
+  const close = () => {
+    if (mayLeave()) onClose();
+  };
+  return (
+    <DrawerShell label={`Detalhe da skill ${name}`} onClose={onClose}>
+      {skill ? (
+        <Detail key={skill.name} inv={inv} skill={skill} onClose={close} onSelect={onSelect} />
+      ) : (
+        <>
+          <DrawerTop title={name} onClose={close} />
+          <EmptyState
+            icon={FileX}
+            title="Esta skill não existe mais"
+            action={
+              <button type="button" className="btn btn-outline" onClick={close}>
+                Fechar
+              </button>
+            }
+          >
+            Ela foi removida ou renomeada. Escolha outra na lista.
+          </EmptyState>
+        </>
+      )}
+    </DrawerShell>
+  );
+}
+
+export function DrawerTop({ title, onClose, children }: { title: string; onClose: () => void; children?: ReactNode }) {
   return (
     <div className="flex items-start gap-3 border-b border-line px-5 pt-4 pb-3">
       <div className="min-w-0 flex-1">
