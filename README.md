@@ -27,6 +27,17 @@ A porta padrão é `4317`. Para trocar: `AGENT_HUB_PORT=4500 npm start`. Se a po
 - **Tabela** (skills por agente) ou **Árvore** (skills pela pasta onde estão guardadas). A visualização e os filtros ficam salvos no navegador.
 - Clique no estado de uma skill para ver onde ela está, copiar o caminho ou abrir a pasta no VS Code. O ícone de informação ao lado de "Estado" explica cada um.
 - O que você edita no VS Code não passa pela prévia nem pelo Histórico do painel.
+- As skills da pasta de pacotes aparecem no grupo **Pacotes**, no fim da lista. Dá para ativá-las em um agente ali mesmo.
+
+## Tela Pacotes
+
+Um canva com a sua biblioteca de skills, guardada fora das pastas dos agentes em `~/dev/skill-packages/<grupo>/<pacote>`. O caminho fica em `packages`, no `agents.config.json`. Sem essa pasta, a tela explica como configurar.
+
+- **Biblioteca:** cada pacote e cada playbook é um objeto. Arraste para organizar; o título de uma área leva tudo o que está nela. Um clique mostra as skills e as linhas até quem as usa.
+- **Abas de trabalho (+):** crie pastas novas, abra **Skills** e arraste as que quiser para cima da pasta, ou puxe uma linha até ela. Para fazer sem arrastar, use o botão ao lado de cada skill da lista.
+- **Salvar pasta** mostra a prévia e grava `playbooks/<nome>/PLAYBOOK.md`, só com a lista de referências. Salvar de novo troca apenas o trecho entre as marcas `agent-hub:skills`; o resto do texto é seu. Playbooks sem essas marcas não são alterados pelo painel.
+- **Ativar em um agente** cria um link para a skill, com prévia e desfazer. Nada é copiado.
+- Posições, abas e rascunhos são salvos sozinhos em `~/.agent-hub/canvas.json`.
 
 ## Onde ficam os dados do painel
 
@@ -35,6 +46,7 @@ Tudo fica em `~/.agent-hub/`:
 - **Lixeira:** `~/.agent-hub/trash/<AAAAMMDD-HHmmss>-<op>/`, com um `manifest.json`. Tela "Lixeira".
 - **Histórico:** `~/.agent-hub/journal/<id>.json`. Guarda só caminhos, hashes e o caminho da cópia de segurança, nunca o conteúdo dos arquivos. Tela "Histórico".
 - **Cópias de segurança:** `~/.agent-hub/backups/<id>/`, com permissão `0600`.
+- **Canva:** `~/.agent-hub/canvas.json`. Se o arquivo estiver corrompido, o painel guarda uma cópia e começa outro.
 
 ## Segurança
 
@@ -42,6 +54,7 @@ Tudo fica em `~/.agent-hub/`:
 - Todo `/api/*` exige o token da execução (no fragmento da URL, limpo logo ao abrir); `Host` e `Origin` só aceitam `127.0.0.1` e `localhost`; não há CORS.
 - Toda mudança tem prévia antes de confirmar e pode ser desfeita pelo Histórico.
 - Nada é apagado de vez, exceto "Esvaziar Lixeira", que exige digitar `esvaziar`.
+- Na pasta de pacotes, só `playbooks/` aceita escrita; os pacotes são somente leitura.
 - O painel nunca escreve fora das pastas permitidas. Pastas de apps gerenciadas (plugins, `.system`, `synced`, `builtin` do Antigravity) e agentes somente leitura (Copilot) nunca são alterados.
 - Nunca reescreve `~/.agents/.skill-lock.json`.
 - Remover ou desativar um link usa `unlink` no próprio link, nunca apaga o destino.
@@ -50,7 +63,7 @@ Tudo fica em `~/.agent-hub/`:
 
 ## O que o painel nunca faz
 
-- Varrer `~/dev` ou pastas de agentes dentro de repositórios (só pastas globais).
+- Varrer `~/dev` ou pastas de agentes dentro de repositórios (só pastas globais e a pasta de pacotes configurada).
 - Apagar definitivamente qualquer coisa fora de "Esvaziar Lixeira".
 - Alterar arquivos fora das pastas permitidas ou nas pastas somente leitura.
 - Reescrever `.skill-lock.json`.

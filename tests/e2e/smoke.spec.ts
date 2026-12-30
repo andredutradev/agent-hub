@@ -228,7 +228,17 @@ test('aba de trabalho: arrasta skills para uma pasta, salva, vê na biblioteca e
   await page.getByLabel('Nome', { exact: true }).fill('Página de vendas');
   await page.getByRole('button', { name: 'Criar pasta' }).click();
   const folder = object(page, 'pagina-de-vendas');
-  await expect(folder).toBeInViewport();
+  // the canvas slides the new folder to the middle: aim only once it is there
+  const middle = async (l: ReturnType<Page['locator']>) => {
+    const b = (await l.boundingBox())!;
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  await expect
+    .poll(async () => {
+      const [f, c] = [await middle(folder), await middle(page.locator('.react-flow'))];
+      return Math.hypot(f.x - c.x, f.y - c.y);
+    })
+    .toBeLessThan(2);
 
   // da lista direto para cima da pasta
   const tray = page.getByRole('complementary', { name: 'Lista de skills' });
