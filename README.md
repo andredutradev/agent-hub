@@ -22,6 +22,17 @@ A porta padrão é `4317`. Para trocar: `AGENT_HUB_PORT=4500 npm start`. Se a po
 
 `npm run dev:fake` cria uma home temporária com skills de exemplo e sobe o painel nela, sem tocar em `~`. Ela é apagada ao encerrar. (`AGENT_HUB_HOME` só vale fora de `npm start`, que força `NODE_ENV=production`.)
 
+## App para Mac
+
+`npm run mac:app` cria o **Agent Hub.app** em `~/Applications`, com ícone e janela própria. Precisa das ferramentas de linha de comando do Xcode (`xcode-select --install`).
+
+- O app só mostra o painel. Quem roda o servidor é um serviço de login (launchd) com o rótulo `com.andredutradev.agent-hub`, que imprime o link em `StandardOutPath`. O serviço não vem pronto neste repositório; sem ele, o app avisa que não está instalado.
+- Ele lê o link com token no registro do serviço, então **⌘R** funciona e a janela se reconecta sozinha se o servidor reiniciar.
+- Fechar a janela encerra o app, não o serviço. **Reiniciar Serviço** e **Parar Serviço** ficam no menu "Agent Hub".
+- Links para fora do painel abrem no navegador padrão.
+- Depois de mudar algo em `mac/`, rode o comando de novo. Mudanças na interface só pedem `npm run build` e ⌘R.
+- Para testar com a home falsa, com `npm run dev:fake > /tmp/hub.log` rodando: `open -n ~/Applications/"Agent Hub.app" --args --log /tmp/hub.log`.
+
 ## Tela Skills
 
 - **Tabela** (skills por agente) ou **Árvore** (skills pela pasta onde estão guardadas). A visualização e os filtros ficam salvos no navegador.

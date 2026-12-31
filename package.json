@@ -11,7 +11,8 @@
     "build": "vite build",
     "start": "vite build && NODE_ENV=production tsx server/index.ts",
     "test:e2e": "vite build && playwright test",
-    "dev:fake": "tsx tests/helpers/devFake.ts"
+    "dev:fake": "tsx tests/helpers/devFake.ts",
+    "mac:app": "zsh mac/build.sh"
   },
   "dependencies": {
     "@codemirror/lang-markdown": "^6.5.3",
